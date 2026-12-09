@@ -88,7 +88,7 @@ if not st.session_state.get('cloud_loaded'):
 st.markdown('''<style>div[data-testid="stMetric"] {background:#1B2230;padding:16px;border:1px solid #293548;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
 page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Settings & Backup','Performance','Personal Bests','Calculators','Recovery','Shoe Tracker'])
-st.sidebar.caption('Version 2.1 · Cloud storage')
+st.sidebar.caption('Version 2.2 · Performance analytics')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -175,5 +175,69 @@ elif page=='Settings & Backup':
         else: st.rerun()
     st.info('Saved changes are stored in Supabase. Keep periodic independent backups.')
     st.download_button('Download JSON backup',json.dumps(snapshot(plan,races,goals),indent=2),file_name=f'running_backup_{date.today()}.json',mime='application/json')
+elif page=='Performance':
+    st.header('Performance Analytics')
+    today=date.today(); monday=pd.Timestamp(today-timedelta(days=today.weekday()))
+    w=weekly().set_index('Week').sort_index()
+    first=min(w.index.min(),monday-pd.Timedelta(weeks=4)) if not w.empty else monday-pd.Timedelta(weeks=4)
+    last=max(w.index.max(),monday) if not w.empty else monday
+    w=w.reindex(pd.date_range(first,last,freq='W-MON')).rename_axis('Week')
+    # Exclude future-dated actual entries from performance metrics.
+    logged=plan.loc[plan['Date']<=today].copy()
+    logged['Week']=pd.to_datetime(logged['Date']).dt.to_period('W-SUN').dt.start_time
+    w['Actual km']=logged.groupby('Week')['Actual km'].sum(min_count=1).reindex(w.index)
+    current=w.loc[monday,'Actual km']; previous=w.loc[monday-pd.Timedelta(weeks=1),'Actual km']
+    completed=w.loc[w.index<monday].copy()
+    rolling=completed['Actual km'].rolling(4,min_periods=4).mean()
+    avg=rolling.iloc[-1] if not rolling.empty else float('nan')
+    planned=w.loc[monday,'Planned km']; peak=int(goals['peak'])
+    def km(v): return f'{v:.1f} km' if pd.notna(v) else '—'
+    a,b,c,d=st.columns(4)
+    a.metric('This week · logged',km(current))
+    b.metric('4-week average',km(avg))
+    c.metric('Weekly plan completion',f'{100*current/planned:.0f}%' if pd.notna(current) and pd.notna(planned) and planned>0 else '—')
+    d.metric('Peak target progress',f'{100*current/peak:.0f}%' if pd.notna(current) and peak>0 else '—')
+    st.caption('Current week is in progress. Four-week average uses the four preceding completed calendar weeks and requires logged mileage in each.')
+    st.caption(f'Previous week: {km(previous)}. Current versus previous week: {current-previous:+.1f} km (partial-week comparison).' if pd.notna(current) and pd.notna(previous) else f'Previous week: {km(previous)}.')
+    st.subheader('Mileage progression')
+    period=st.radio('Period',['Weekly','Monthly'],horizontal=True,key='performance_period')
+    if period=='Weekly':
+        chart=w.reset_index().rename(columns={'Week':'Period'})
+    else:
+        monthly=plan.copy(); monthly['Period']=pd.to_datetime(monthly['Date']).dt.to_period('M').dt.start_time
+        monthly.loc[monthly['Date']>today,'Actual km']=float('nan')
+        chart=monthly.groupby('Period')[['Planned km','Actual km']].sum(min_count=1).reset_index()
+    for col in ['Planned km','Actual km']: chart[col]=chart[col].astype(float)
+    fig=px.bar(chart,x='Period',y=['Planned km','Actual km'],barmode='group',template='plotly_dark',color_discrete_sequence=['#3B82F6','#22C55E'],labels={'value':'Distance (km)','variable':'Mileage'})
+    if period=='Weekly':
+        fig.add_scatter(x=rolling.index,y=rolling,mode='lines+markers',name='4-week average',line=dict(color='#FBBF24'),connectgaps=False)
+    fig.update_layout(paper_bgcolor='#0E1117',plot_bgcolor='#0E1117',legend_title_text='')
+    st.plotly_chart(fig,use_container_width=True)
+    st.subheader('Training distribution & consistency')
+    window=st.radio('Analysis window',['Last 28 days','This week','All logged history'],horizontal=True)
+    recent=logged.copy()
+    if window=='Last 28 days': recent=recent[recent['Date']>=today-timedelta(days=27)]
+    elif window=='This week': recent=recent[recent['Date']>=monday.date()]
+    running=['Easy','Recovery','Threshold','Intervals','Long run','Hill sprints','Strides','Race']
+    runs=recent[recent['Session'].isin(running)]
+    recorded=runs[runs['Actual km'].notna()]
+    positive=recorded[recorded['Actual km']>0]
+    a,b,c=st.columns(3)
+    a.metric('Running days logged',positive['Date'].nunique())
+    b.metric('Running sessions logged',len(recorded))
+    c.metric('Running log coverage',f'{100*len(recorded)/len(runs):.0f}%' if len(runs) else '—')
+    dist=positive.groupby('Session')['Actual km'].sum().reset_index()
+    if dist.empty: st.info('Log actual running mileage in Training Planner to populate this chart.')
+    else:
+        fig=px.pie(dist,names='Session',values='Actual km',hole=.5,template='plotly_dark')
+        fig.update_layout(paper_bgcolor='#0E1117')
+        st.plotly_chart(fig,use_container_width=True)
+    st.caption('Distribution is based on logged running distance, not measured physiological intensity. Cycling, swimming, strength and rest are excluded. Log coverage measures recorded running entries, not adherence.')
+    st.subheader('Weekly mileage history')
+    history=w.loc[w.index<=monday].copy(); history['4-week average']=rolling
+    history['Completion %']=100*history['Actual km']/history['Planned km'].where(history['Planned km']>0)
+    history=history.reset_index().sort_values('Week',ascending=False)
+    st.dataframe(history,hide_index=True,use_container_width=True,column_config={'Week':st.column_config.DateColumn(format='DD/MM/YYYY'),'Planned km':st.column_config.NumberColumn(format='%.1f'),'Actual km':st.column_config.NumberColumn(format='%.1f'),'4-week average':st.column_config.NumberColumn(format='%.1f'),'Completion %':st.column_config.NumberColumn(format='%.0f%%')})
+    st.caption('Mileage totals can be partial when sessions are missing. No fitness or injury-risk predictions are inferred from mileage alone.')
 else:
     st.header(page); st.info('Coming in a future update.')
