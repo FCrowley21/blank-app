@@ -128,3 +128,19 @@ elif page=='Settings & Backup':
         threshold=st.text_input('Estimated threshold pace (min/km)',goals['threshold']); pb=st.text_input('Historical 5K PB',goals['pb']); peak=st.number_input('Peak weekly mileage target',min_value=0,max_value=250,value=int(goals['peak']))
         if st.form_submit_button('Save goals'): st.session_state.goals={'threshold':threshold,'pb':pb,'peak':peak}; st.success('Goals saved for this session.')
     st.warning('Changes live in this browser session only. Download a backup before refreshing or closing the app.')
+
+from supabase import create_client
+
+try:
+    supabase = create_client(
+        st.secrets["supabase"]["url"],
+        st.secrets["supabase"]["key"]
+    )
+
+    supabase.table("dashboard_data").select("id").limit(1).execute()
+
+    st.sidebar.success("Database connected")
+
+except Exception:
+    st.sidebar.error("Database connection failed")
+
