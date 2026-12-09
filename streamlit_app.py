@@ -6,8 +6,6 @@ from datetime import date, timedelta, datetime, timezone
 from supabase import create_client
 
 st.set_page_config(page_title='Running Performance Lab', page_icon='🏃', layout='wide')
-st.write("Dashboard rendering test")
-
 TYPES=['Easy','Recovery','Threshold','Intervals','Long run','Hill sprints','Strides','Race','Strength','Cycling','Swimming','Rest']
 COLS=['Date','Session','Planned km','Actual km','Notes']
 RACE_COLS=['Date','Race','Distance km','Target','Status']
@@ -96,3 +94,86 @@ if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_s
 else: st.sidebar.info('Starter plan — not yet saved')
 if st.sidebar.button('Reload from database'):
     st.session_state.cloud_loaded=False
+    st.rerun()
+st.title('Running Performance Lab')
+st.caption('2027 Training & Racing Season')
+if st.session_state.get('flash'): st.success(st.session_state.pop('flash'))
+plan=st.session_state.plan; races=st.session_state.races; goals=st.session_state.goals
+
+def weekly():
+    d=plan.copy(); d['Week']=pd.to_datetime(d['Date']).dt.to_period('W-SUN').dt.start_time
+    return d.groupby('Week')[['Planned km','Actual km']].sum(min_count=1).reset_index()
+
+def countdowns():
+    upcoming=races[races['Date']>=date.today()].sort_values('Date').head(4)
+    if upcoming.empty: st.info('No upcoming races entered.')
+    for _,r in upcoming.iterrows():
+        with st.container(border=True):
+            a,b,c=st.columns([2,1,1]); a.subheader(str(r['Race'])); a.caption(f"{r['Date']:%d/%m/%Y} · {r['Status']}")
+            b.metric('Days to go',(r['Date']-date.today()).days); c.metric('Target',str(r['Target']))
+
+if page=='Overview':
+    w=weekly(); monday=pd.Timestamp(date.today()-timedelta(days=date.today().weekday())); current=w[w['Week']==monday]
+    planned=current['Planned km'].iloc[0] if not current.empty else 0
+    actual=current['Actual km'].iloc[0] if not current.empty else None
+    a,b,c,d=st.columns(4)
+    a.metric('This week · planned',f'{planned:g} km' if pd.notna(planned) else '—'); b.metric('This week · logged',f'{actual:g} km' if pd.notna(actual) else '—')
+    c.metric('Threshold estimate',goals['threshold']+'/km'); d.metric('Historical 5K PB',goals['pb'])
+    period=st.radio('Chart period',['Weekly','Monthly'],horizontal=True)
+    if period=='Monthly':
+        chart=plan.copy(); chart['Period']=pd.to_datetime(chart['Date']).dt.to_period('M').dt.start_time
+        chart=chart.groupby('Period')[['Planned km','Actual km']].sum(min_count=1).reset_index()
+    else: chart=w.rename(columns={'Week':'Period'})
+    for col in ['Planned km','Actual km']: chart[col]=pd.to_numeric(chart[col],errors='coerce').astype(float)
+    fig=px.bar(chart,x='Period',y=['Planned km','Actual km'],barmode='group',template='plotly_dark',color_discrete_sequence=['#3B82F6','#22C55E'],labels={'value':'Distance (km)','variable':'Mileage'})
+    fig.update_layout(paper_bgcolor='#0E1117',plot_bgcolor='#0E1117',legend_title_text='')
+    st.plotly_chart(fig,use_container_width=True)
+    st.caption('Actual mileage is blank until entered. Initial planned mileage is an editable example.')
+    st.subheader('Upcoming races'); countdowns()
+elif page=='Training Planner':
+    st.header('Training planner')
+    chosen=st.date_input('Select any date in the week',date.today(),format='DD/MM/YYYY')
+    start=chosen-timedelta(days=chosen.weekday()); end=start+timedelta(days=6)
+    mask=(plan['Date']>=start)&(plan['Date']<=end)
+    subset=plan.loc[mask].copy().reset_index(drop=True)
+    if subset.empty: subset=clean_plan(pd.DataFrame([[start+timedelta(days=i),'Rest',0.,None,''] for i in range(7)],columns=COLS))
+    st.caption(f'{start:%d/%m/%Y} – {end:%d/%m/%Y}')
+    with st.form('week_editor'):
+        edited=st.data_editor(subset,num_rows='dynamic',hide_index=True,use_container_width=True,key=f'week_{start}_{st.session_state.rev}',column_config={'Date':st.column_config.DateColumn(format='DD/MM/YYYY',required=True),'Session':st.column_config.SelectboxColumn(options=TYPES,required=True),'Planned km':st.column_config.NumberColumn(min_value=0.,format='%.2f'),'Actual km':st.column_config.NumberColumn(min_value=0.,format='%.2f')})
+        save=st.form_submit_button('Save training week',type='primary')
+    if save:
+        try:
+            edited=clean_plan(edited)
+            if not edited['Date'].between(start,end).all(): raise ValueError('Dates must stay within the selected week.')
+        except Exception: st.error('Invalid training data. Check dates, session types and mileage.')
+        else:
+            try: save_dashboard(pd.concat([plan.loc[~mask],edited],ignore_index=True).sort_values('Date'),races,goals)
+            except Exception: st.error('Save not confirmed. Your edits have not been accepted into the local saved plan. Check connection or reload if another session changed the record.')
+            else: st.rerun()
+    a,b=st.columns(2); a.metric('Saved planned mileage',f"{subset['Planned km'].sum():.1f} km"); actual=subset['Actual km'].sum(min_count=1); b.metric('Saved actual mileage',f'{actual:.1f} km' if pd.notna(actual) else '—')
+    st.subheader('All training weeks'); st.dataframe(weekly(),hide_index=True,use_container_width=True)
+elif page=='Race Calendar':
+    st.header('Race calendar'); countdowns()
+    with st.form('race_editor'):
+        edited=st.data_editor(races,num_rows='dynamic',hide_index=True,use_container_width=True,key=f'races_{st.session_state.rev}',column_config={'Date':st.column_config.DateColumn(format='DD/MM/YYYY',required=True),'Distance km':st.column_config.NumberColumn(min_value=0.01,format='%.3f'),'Status':st.column_config.SelectboxColumn(options=STATUSES)})
+        save=st.form_submit_button('Save races',type='primary')
+    if save:
+        try: updated=clean_races(edited)
+        except Exception: st.error('Invalid race data. Check dates and distances.')
+        else:
+            try: save_dashboard(plan,updated,goals)
+            except Exception: st.error('Save not confirmed. Check connection or reload if another session changed the record.')
+            else: st.rerun()
+elif page=='Settings & Backup':
+    st.header('Settings & Backup')
+    with st.form('goals'):
+        threshold=st.text_input('Estimated threshold pace (min/km)',goals['threshold']); pb=st.text_input('Historical 5K PB',goals['pb']); peak=st.number_input('Peak weekly mileage target',min_value=0,max_value=250,value=int(goals['peak']))
+        save=st.form_submit_button('Save goals')
+    if save:
+        try: save_dashboard(plan,races,{'threshold':threshold,'pb':pb,'peak':int(peak)})
+        except Exception: st.error('Save not confirmed. Check connection or reload if another session changed the record.')
+        else: st.rerun()
+    st.info('Saved changes are stored in Supabase. Keep periodic independent backups.')
+    st.download_button('Download JSON backup',json.dumps(snapshot(plan,races,goals),indent=2),file_name=f'running_backup_{date.today()}.json',mime='application/json')
+else:
+    st.header(page); st.info('Coming in a future update.')
