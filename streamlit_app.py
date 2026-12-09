@@ -87,6 +87,8 @@ if page=='Overview':
         chart=plan.copy(); chart['Period']=pd.to_datetime(chart['Date']).dt.to_period('M').dt.start_time
         chart=chart.groupby('Period')[['Planned km','Actual km']].sum(min_count=1).reset_index()
     else: chart=w.rename(columns={'Week':'Period'})
+    chart['Planned km'] = pd.to_numeric(chart['Planned km'], errors='coerce').astype(float)
+    chart['Actual km'] = pd.to_numeric(chart['Actual km'], errors='coerce').astype(float)
     fig=px.bar(chart,x='Period',y=['Planned km','Actual km'],barmode='group',template='plotly_dark',color_discrete_sequence=['#3B82F6','#22C55E'],labels={'value':'Distance (km)','variable':'Mileage'})
     fig.update_layout(paper_bgcolor='#0E1117',plot_bgcolor='#0E1117',legend_title_text='')
     st.plotly_chart(fig,use_container_width=True)
