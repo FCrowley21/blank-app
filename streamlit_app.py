@@ -3,6 +3,7 @@ import pandas as pd
 import plotly.express as px
 import json
 from datetime import date, timedelta
+from supabase import create_client
 
 st.set_page_config(page_title='Running Performance Lab', page_icon='🏃', layout='wide')
 TYPES=['Easy','Recovery','Threshold','Intervals','Long run','Hill sprints','Strides','Race','Strength','Cycling','Swimming','Rest']
@@ -38,6 +39,32 @@ def clean_races(df):
     df['Distance km']=pd.to_numeric(df['Distance km'],errors='raise')
     if not ((df['Distance km']>0)&(df['Distance km']<1000)).all(): raise ValueError('Enter valid race distances.')
     return df
+
+def get_database():
+    return create_client(
+        st.secrets["supabase"]["url"],
+        st.secrets["supabase"]["key"]
+    )
+
+def save_dashboard():
+    data = {
+        "plan": json.loads(
+            st.session_state.plan.to_json(
+                orient="records", date_format="iso"
+            )
+        ),
+        "races": json.loads(
+            st.session_state.races.to_json(
+                orient="records", date_format="iso"
+            )
+        ),
+        "goals": dict(st.session_state.goals)
+    }
+
+    get_database().table("dashboard_data").upsert({
+        "id": "main",
+        "data": data
+    }).execute()
 
 if 'plan' not in st.session_state:
     st.session_state.plan=starter()
