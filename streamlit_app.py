@@ -6,6 +6,8 @@ from datetime import date, timedelta, datetime, timezone
 from supabase import create_client
 
 st.set_page_config(page_title='Running Performance Lab', page_icon='🏃', layout='wide')
+st.write("Dashboard rendering test")
+
 TYPES=['Easy','Recovery','Threshold','Intervals','Long run','Hill sprints','Strides','Race','Strength','Cycling','Swimming','Rest']
 COLS=['Date','Session','Planned km','Actual km','Notes']
 RACE_COLS=['Date','Race','Distance km','Target','Status']
