@@ -7,7 +7,9 @@ from supabase import create_client
 
 st.set_page_config(page_title='Running Performance Lab', page_icon='🏃', layout='wide')
 TYPES=['Easy','Recovery','Threshold','Intervals','Long run','Hill sprints','Strides','Race','Strength','Cycling','Swimming','Rest']
-COLS=['Date','Session','Planned km','Actual km','Notes']
+BASE_COLS=['Date','Session','Planned km','Actual km','Notes']
+EXTRA_COLS=['Duration min','Avg HR','RPE']
+COLS=BASE_COLS+EXTRA_COLS
 RACE_COLS=['Date','Race','Distance km','Target','Status']
 STATUSES=['Target / unverified','Provisional','Confirmed','Completed','Cancelled']
 
@@ -19,10 +21,16 @@ def starter():
         distances=[a,b,0,a,0,long,total-2*a-b-long]
         for j,(kind,km) in enumerate(zip(['Easy','Threshold','Rest','Easy','Rest','Long run','Recovery'],distances)):
             rows.append([start+timedelta(days=i*7+j),kind,float(km),None,''])
-    return clean_plan(pd.DataFrame(rows,columns=COLS))
+    return clean_plan(pd.DataFrame(rows,columns=BASE_COLS))
 
 def clean_plan(df):
+    df=df.copy()
+    for c in EXTRA_COLS:
+        if c not in df: df[c]=None
     df=df[COLS].copy()
+    for c,lo,hi in [('Duration min',0.01,1440),('Avg HR',20,250),('RPE',1,10)]:
+        df[c]=pd.to_numeric(df[c],errors='raise').astype(float)
+        if not df[c].dropna().between(lo,hi).all(): raise ValueError(f'Invalid {c}')
     df['Date']=pd.to_datetime(df['Date'],errors='raise').dt.date
     if df['Date'].isna().any(): raise ValueError('Every session needs a date.')
     if not df['Session'].isin(TYPES).all(): raise ValueError('Invalid session type.')
@@ -52,7 +60,7 @@ def load_dashboard():
     if rows is None: raise RuntimeError('No database response')
     if rows:
         data=rows[0]['data']
-        for key,cols in [('plan',COLS),('races',RACE_COLS)]:
+        for key,cols in [('plan',BASE_COLS),('races',RACE_COLS)]:
             if not isinstance(data[key],list) or any(not isinstance(r,dict) or not set(cols).issubset(r) for r in data[key]): raise ValueError('Invalid saved records')
         plan=clean_plan(pd.DataFrame(data['plan'],columns=COLS))
         races=clean_races(pd.DataFrame(data['races'],columns=RACE_COLS))
@@ -78,8 +86,10 @@ def save_dashboard(plan,races,goals):
     if not result.data: raise RuntimeError('Record changed in another session or save not confirmed')
     st.session_state.update(plan=plan,races=races,goals=goals,db_stamp=result.data[0]['updated_at'],rev=st.session_state.rev+1,flash='Saved to Supabase')
 
-if not st.session_state.get('cloud_loaded'):
-    try: load_dashboard()
+if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_version')!=23:
+    try:
+        load_dashboard()
+        st.session_state.schema_version=23
     except Exception:
         st.error('Could not load the database. Saving is disabled to protect existing records.')
         if st.button('Retry connection'): st.rerun()
@@ -88,7 +98,7 @@ if not st.session_state.get('cloud_loaded'):
 st.markdown('''<style>div[data-testid="stMetric"] {background:#1B2230;padding:16px;border:1px solid #293548;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
 page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Settings & Backup','Performance','Personal Bests','Calculators','Recovery','Shoe Tracker'])
-st.sidebar.caption('Version 2.2 · Performance analytics')
+st.sidebar.caption('Version 2.3 · Fitness tracking')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -99,6 +109,11 @@ st.title('Running Performance Lab')
 st.caption('2027 Training & Racing Season')
 if st.session_state.get('flash'): st.success(st.session_state.pop('flash'))
 plan=st.session_state.plan; races=st.session_state.races; goals=st.session_state.goals
+
+def format_pace(v):
+    if pd.isna(v): return '—'
+    seconds=round(v*60)
+    return f'{seconds//60}:{seconds%60:02d}/km'
 
 def weekly():
     d=plan.copy(); d['Week']=pd.to_datetime(d['Date']).dt.to_period('W-SUN').dt.start_time
@@ -136,21 +151,24 @@ elif page=='Training Planner':
     start=chosen-timedelta(days=chosen.weekday()); end=start+timedelta(days=6)
     mask=(plan['Date']>=start)&(plan['Date']<=end)
     subset=plan.loc[mask].copy().reset_index(drop=True)
-    if subset.empty: subset=clean_plan(pd.DataFrame([[start+timedelta(days=i),'Rest',0.,None,''] for i in range(7)],columns=COLS))
+    if subset.empty: subset=clean_plan(pd.DataFrame([[start+timedelta(days=i),'Rest',0.,None,''] for i in range(7)],columns=BASE_COLS))
     st.caption(f'{start:%d/%m/%Y} – {end:%d/%m/%Y}')
+    st.caption('Optional: enter total session minutes, average heart rate and whole-session RPE (1–10). Pace is calculated after saving.')
     with st.form('week_editor'):
-        edited=st.data_editor(subset,num_rows='dynamic',hide_index=True,use_container_width=True,key=f'week_{start}_{st.session_state.rev}',column_config={'Date':st.column_config.DateColumn(format='DD/MM/YYYY',required=True),'Session':st.column_config.SelectboxColumn(options=TYPES,required=True),'Planned km':st.column_config.NumberColumn(min_value=0.,format='%.2f'),'Actual km':st.column_config.NumberColumn(min_value=0.,format='%.2f')})
+        edited=st.data_editor(subset,num_rows='dynamic',hide_index=True,use_container_width=True,key=f'week_{start}_{st.session_state.rev}',column_config={'Date':st.column_config.DateColumn(format='DD/MM/YYYY',required=True),'Session':st.column_config.SelectboxColumn(options=TYPES,required=True),'Planned km':st.column_config.NumberColumn(min_value=0.,format='%.2f'),'Actual km':st.column_config.NumberColumn(min_value=0.,format='%.2f'),'Duration min':st.column_config.NumberColumn(min_value=0.01,max_value=1440.,format='%.2f'),'Avg HR':st.column_config.NumberColumn(min_value=20.,max_value=250.,format='%.0f'),'RPE':st.column_config.NumberColumn(min_value=1.,max_value=10.,format='%.1f')})
         save=st.form_submit_button('Save training week',type='primary')
     if save:
         try:
             edited=clean_plan(edited)
             if not edited['Date'].between(start,end).all(): raise ValueError('Dates must stay within the selected week.')
-        except Exception: st.error('Invalid training data. Check dates, session types and mileage.')
+        except Exception: st.error('Invalid training data. Check dates, session types, mileage, duration, heart rate and RPE.')
         else:
             try: save_dashboard(pd.concat([plan.loc[~mask],edited],ignore_index=True).sort_values('Date'),races,goals)
             except Exception: st.error('Save not confirmed. Your edits have not been accepted into the local saved plan. Check connection or reload if another session changed the record.')
             else: st.rerun()
     a,b=st.columns(2); a.metric('Saved planned mileage',f"{subset['Planned km'].sum():.1f} km"); actual=subset['Actual km'].sum(min_count=1); b.metric('Saved actual mileage',f'{actual:.1f} km' if pd.notna(actual) else '—')
+    pace=subset['Duration min']/subset['Actual km'].where(subset['Actual km']>0)
+    st.dataframe(pd.DataFrame({'Date':subset['Date'],'Session':subset['Session'],'Average pace':pace.where(subset['Session'].isin(['Easy','Recovery','Threshold','Intervals','Long run','Hill sprints','Strides','Race'])).map(format_pace),'Session load':subset['Duration min']*subset['RPE']}),hide_index=True)
     st.subheader('All training weeks'); st.dataframe(weekly(),hide_index=True,use_container_width=True)
 elif page=='Race Calendar':
     st.header('Race calendar'); countdowns()
@@ -239,5 +257,37 @@ elif page=='Performance':
     history=history.reset_index().sort_values('Week',ascending=False)
     st.dataframe(history,hide_index=True,use_container_width=True,column_config={'Week':st.column_config.DateColumn(format='DD/MM/YYYY'),'Planned km':st.column_config.NumberColumn(format='%.1f'),'Actual km':st.column_config.NumberColumn(format='%.1f'),'4-week average':st.column_config.NumberColumn(format='%.1f'),'Completion %':st.column_config.NumberColumn(format='%.0f%%')})
     st.caption('Mileage totals can be partial when sessions are missing. No fitness or injury-risk predictions are inferred from mileage alone.')
+    st.divider()
+    st.header('Fitness & training load')
+    sessions=logged[logged['Session']!='Rest'].copy()
+    sessions['Load']=sessions['Duration min']*sessions['RPE']
+    sessions['Pace']=sessions['Duration min']/sessions['Actual km'].where(sessions['Actual km']>0)
+    this=sessions[sessions['Week']==monday]
+    duration=this['Duration min'].sum(min_count=1); load=this['Load'].sum(min_count=1)
+    a,b,c=st.columns(3)
+    a.metric('This week · duration',f'{duration:.0f} min' if pd.notna(duration) else '—')
+    b.metric('This week · session load',f'{load:.0f} AU' if pd.notna(load) else '—')
+    c.metric('Sessions with load recorded',int(this['Load'].notna().sum()))
+    st.caption('Session load = total minutes × session RPE. AU = arbitrary units. Missing metrics are excluded, so totals may be incomplete.')
+    totals=sessions.groupby('Week')[['Duration min','Load']].sum(min_count=1).reindex(w.index[w.index<=monday])
+    totals['4-week load average']=totals['Load'].where(totals.index<monday).rolling(4,min_periods=4).mean()
+    for col,title in [('Duration min','Weekly training duration'),('Load','Weekly training load')]:
+        if totals[col].notna().any():
+            fig=px.bar(totals.reset_index().rename(columns={'index':'Week'}),x='Week',y=col,title=title,template='plotly_dark')
+            if col=='Load': fig.add_scatter(x=totals.index,y=totals['4-week load average'],name='4-week average',mode='lines+markers',connectgaps=False)
+            st.plotly_chart(fig,use_container_width=True)
+        else: st.info(f'{title}: enter session metrics in Training Planner.')
+    st.subheader('Running pace & heart rate')
+    selected=st.multiselect('Running session types',running,default=['Easy','Threshold','Long run'],key='fitness_types')
+    run=sessions[sessions['Session'].isin(selected)].sort_values('Date').copy()
+    for col,title in [('Pace','Average session pace (min/km)'),('Avg HR','Average session heart rate (bpm)')]:
+        data=run.dropna(subset=[col])
+        if data.empty: st.info(f'{title}: no matching data yet.')
+        else:
+            data['Pace display']=data['Pace'].map(format_pace)
+            fig=px.scatter(data,x='Date',y=col,color='Session',hover_data=['Pace display','Actual km','Duration min'],title=title,template='plotly_dark')
+            if col=='Pace': fig.update_yaxes(autorange='reversed')
+            st.plotly_chart(fig,use_container_width=True)
+    st.caption('Threshold points represent whole-session average pace, not threshold interval pace. Terrain, recovery intervals and weather can affect comparisons. These charts do not estimate physiological fitness or injury risk.')
 else:
     st.header(page); st.info('Coming in a future update.')
