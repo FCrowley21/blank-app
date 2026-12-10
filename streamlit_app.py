@@ -103,7 +103,7 @@ if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_vers
 st.markdown('''<style>div[data-testid="stMetric"] {background:#243247;padding:16px;border:1px solid #43536B;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;} [data-testid="stAppViewContainer"] {background:#0B1120;} [data-testid="stSidebar"] {background:#172033;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
 page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Race Predictions','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker'])
-st.sidebar.caption('Version 3.0 · PBs & calculators')
+st.sidebar.caption('Version 3.1 · Recovery & wellness')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -671,5 +671,94 @@ elif page=='Calculators':
         target=km*(1+increase/100)
         st.metric('Next week',f'{target:.2f} km'); st.metric('Average per running day',f'{target/days:.2f} km')
         st.caption('Arithmetic planning aid, not a recommendation for a safe mileage increase.')
+elif page=='Recovery':
+    st.header('Recovery & wellness')
+    st.caption('Garmin daily wellness summaries · completed calendar days · season from 23 November 2026')
+    st.warning('Limited watch wear can make wellness measurements unrepresentative. Wear the watch consistently, including overnight, for meaningful recovery trends. No readiness score is calculated.')
+    end=datetime.now(ZoneInfo('Europe/Dublin')).date()-timedelta(days=1)
+    try:
+        health=get_database().table('garmin_health_daily').select('*').gte('calendar_date',SEASON_START.isoformat()).lte('calendar_date',end.isoformat()).order('calendar_date').limit(1000).execute().data or []
+    except Exception as e:
+        st.error(f'Could not load health history: {type(e).__name__}')
+        health=[]
+    if not health:
+        st.info('No daily health records available. Check the scheduled Garmin sync.')
+    else:
+        h=pd.DataFrame(health)
+        h.index=pd.to_datetime(h['calendar_date']).dt.normalize()
+        h=h.reindex(pd.date_range(SEASON_START,end,freq='D')).rename_axis('Date')
+        fields=['resting_hr','min_hr','max_hr','hrv_ms','sleep_seconds','deep_sleep_seconds','light_sleep_seconds','rem_sleep_seconds','awake_seconds','sleep_need_minutes','body_battery_min','body_battery_max','body_battery_latest','body_battery_charged','body_battery_drained','average_stress','max_stress','fitness_age','steps','calories_total','respiration_rate']
+        for c in fields:
+            h[c]=pd.to_numeric(h[c] if c in h else pd.Series(index=h.index,dtype=float),errors='coerce').astype(float)
+        # Conservative display-quality screening, not a medical assessment.
+        r=h['resting_hr']; lo=h['min_hr']; hi=h['max_hr']
+        flagged=r.notna() & (~r.between(20,250) | (r>100) | (hi.notna() & (r>hi)) | (lo.notna() & (r<lo)) | (lo.notna() & hi.notna() & (lo>hi)))
+        h['Screened resting HR']=r.mask(flagged)
+        h['HRV']=h['hrv_ms'].where(h['hrv_ms']>0)
+        h['Sleep hours']=h['sleep_seconds'].where(h['sleep_seconds'].between(1,86400))/3600
+        h['Sleep need hours']=h['sleep_need_minutes'].where(h['sleep_need_minutes'].between(1,1440))/60
+        for c in ['body_battery_min','body_battery_max','body_battery_latest','average_stress','max_stress']:
+            h[c]=h[c].where(h[c].between(0,100))
+        h['RHR 7-day mean']=h['Screened resting HR'].rolling(7,min_periods=4).mean().where(h['Screened resting HR'].notna())
+        h['HRV 28-day mean']=h['HRV'].rolling(28,min_periods=14).mean().where(h['HRV'].notna())
+        h['Stress 7-day mean']=h['average_stress'].rolling(7,min_periods=4).mean().where(h['average_stress'].notna())
+        window=st.radio('Recovery history',['Last 7 days','Last 28 days','Full season'],index=1,horizontal=True,key='recovery_window')
+        view=h.tail(7 if window=='Last 7 days' else 28) if window!='Full season' else h
+        st.caption(f"Latest imported day: {max(r['calendar_date'] for r in health)} · Latest completed day: {end.isoformat()}")
+        cols=st.columns(4)
+        for i,(label,c,unit) in enumerate([('Screened resting HR','Screened resting HR',' bpm'),('Overnight HRV','HRV',' ms'),('Sleep duration','Sleep hours',' h'),('Body Battery · maximum','body_battery_max','/100'),('Average stress','average_stress','/100'),('Fitness age','fitness_age',' years'),('Sleep requirement*','Sleep need hours',' h'),('Steps','steps','')]):
+            v=view[c].dropna(); box=cols[i%4]
+            box.metric(label,f'{v.iloc[-1]:.1f}{unit}' if not v.empty else '—')
+            box.caption(f'{v.index[-1]:%d %b %Y}' if not v.empty else 'No measurement in window')
+        st.caption('*Sleep requirement assumes Garmin sleepNeed.actual is in minutes; HRV mapping and sleep requirement units are not yet independently verified.')
+        def recovery_chart(title,series,unit,key):
+            st.subheader(title)
+            if not any(view[c].notna().any() for c,_,_ in series):
+                st.info('No measurements available in this period.')
+                return
+            fig=go.Figure()
+            for c,label,color in series:
+                fig.add_trace(go.Scatter(x=view.index,y=view[c],name=label,mode='lines+markers',connectgaps=False,line=dict(color=color,width=2),marker=dict(size=6)))
+            fig.update_layout(template='plotly_dark',paper_bgcolor='#172033',plot_bgcolor='#172033',yaxis_title=unit,legend=dict(orientation='h'),hovermode='x unified')
+            fig.update_xaxes(tickformat='%d %b',gridcolor='#34445A'); fig.update_yaxes(gridcolor='#34445A')
+            st.plotly_chart(fig,use_container_width=True,key=key)
+        recovery_chart('Resting heart rate',[('Screened resting HR','Screened RHR','#60A5FA'),('RHR 7-day mean','7-day mean','#FBBF24')],'bpm','rec_rhr')
+        st.caption('Screen excludes RHR above 100 bpm, outside 20–250 bpm, outside reported daily min/max, or paired with inverted min/max. These conservative heuristics may exclude genuine readings from different measurement windows. Rolling mean requires 4 of 7 days; remaining readings are not necessarily reliable.')
+        recovery_chart('Heart rate variability',[('HRV','Overnight HRV','#22C55E'),('HRV 28-day mean','28-day mean','#FBBF24')],'ms','rec_hrv')
+        st.caption('HRV baseline requires at least 14 measurements in 28 calendar days.')
+        recovery_chart('Sleep duration & requirement',[('Sleep hours','Recorded sleep','#60A5FA'),('Sleep need hours','Sleep requirement (provisional units)','#FBBF24')],'Hours','rec_sleep')
+        st.subheader('Sleep stages')
+        stages=[('deep_sleep_seconds','Deep','#6366F1'),('light_sleep_seconds','Light','#60A5FA'),('rem_sleep_seconds','REM','#A78BFA'),('awake_seconds','Awake','#F59E0B')]
+        if any(view[c].notna().any() for c,_,_ in stages):
+            fig=go.Figure()
+            for c,label,color in stages:
+                fig.add_bar(x=view.index,y=view[c].where(view[c].between(0,86400))/3600,name=label,marker_color=color)
+            fig.update_layout(barmode='stack',template='plotly_dark',yaxis_title='Hours',paper_bgcolor='#172033',plot_bgcolor='#172033')
+            st.plotly_chart(fig,use_container_width=True,key='rec_stages')
+        else: st.info('No sleep stages recorded.')
+        recovery_chart('Body Battery',[('body_battery_max','Daily maximum','#22C55E'),('body_battery_min','Daily minimum','#EF4444'),('body_battery_latest','Last reading','#60A5FA')],'Score / 100','rec_battery')
+        recovery_chart('Body Battery recharge & drain',[('body_battery_charged','Charged','#22C55E'),('body_battery_drained','Drained','#EF4444')],'Garmin units','rec_charge')
+        recovery_chart('Daily stress',[('average_stress','Average stress','#F59E0B'),('Stress 7-day mean','7-day mean','#60A5FA')],'Score / 100','rec_stress')
+        recovery_chart('Fitness age',[('fitness_age','Garmin fitness age','#60A5FA')],'Years','rec_age')
+        st.caption('Fitness age is imported for the most recent completed day only; historical values accumulate with future syncs.')
+        activities=pd.DataFrame([r for r in globals().get('records',[]) if r.get('activity_type') in RUN_TYPES])
+        h['Running load']=float('nan')
+        if not activities.empty:
+            activities['Day']=pd.to_datetime(activities['activity_date']).dt.normalize()
+            activities['training_load']=pd.to_numeric(activities['training_load'],errors='coerce')
+            h['Running load']=activities.groupby('Day')['training_load'].agg(lambda s:s.sum() if s.notna().all() else float('nan')).reindex(h.index)
+        view=h.loc[view.index]
+        recovery_chart('Daily Garmin running load',[('Running load','Recorded running load','#A78BFA')],'Garmin load','rec_load')
+        st.caption('Days without imported running activities remain blank; charts share the selected date window. No causal relationship or readiness recommendation is inferred.')
+        st.subheader('Data quality & availability')
+        coverage=[('Resting HR (screened)','Screened resting HR'),('HRV','HRV'),('Sleep duration','Sleep hours'),('Body Battery maximum','body_battery_max'),('Average stress','average_stress'),('Fitness age','fitness_age'),('Steps','steps')]
+        st.dataframe(pd.DataFrame([{'Metric':label,'Days with data':int(view[c].notna().sum()),'Calendar days':len(view),'Coverage':f'{100*view[c].notna().mean():.0f}%'} for label,c in coverage]),hide_index=True,use_container_width=True)
+        bad=flagged.reindex(view.index,fill_value=False)
+        if bad.any():
+            st.warning(f'{int(bad.sum())} resting HR readings flagged in this window; excluded from the screened trend.')
+            st.dataframe(view.loc[bad,['resting_hr','min_hr','max_hr']].reset_index(),hide_index=True,use_container_width=True)
+        with st.expander('Daily health records (raw Garmin values)'):
+            raw=pd.DataFrame(health).sort_values('calendar_date',ascending=False)
+            st.dataframe(raw.drop(columns=['metrics'],errors='ignore'),hide_index=True,use_container_width=True)
 else:
     st.header(page); st.info('Coming in a future update.')
