@@ -1,4 +1,3 @@
-
 name: Garmin Health Diagnostic
 
 on:
@@ -24,5 +23,8 @@ jobs:
       - name: Install Garmin API
         run: pip install garmin-connect-personal-api-python
 
-      - name: Inspect Garmin API methods
+      - name: Test Garmin health endpoints
+        env:
+          GARMIN_API_KEY: ${{ secrets.GARMIN_API_KEY }}
         run: python garmin_health_test.py
+
