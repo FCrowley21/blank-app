@@ -20,8 +20,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Garmin API
-        run: pip install garmin-connect-personal-api-python==1.1.0
+      - name: Install dependencies
+        run: |
+          pip install garmin-connect-personal-api-python==1.1.0
+          pip install fitparse==1.2.0
 
       - name: Test detailed Garmin activity data
         env:
