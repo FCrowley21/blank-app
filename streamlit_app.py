@@ -101,8 +101,8 @@ if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_vers
 
 st.markdown('''<style>div[data-testid="stMetric"] {background:#243247;padding:16px;border:1px solid #43536B;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;} [data-testid="stAppViewContainer"] {background:#0B1120;} [data-testid="stSidebar"] {background:#172033;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
-page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker'])
-st.sidebar.caption('Version 2.8 · Performance analytics')
+page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Race Predictions','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker'])
+st.sidebar.caption('Version 2.9 · Race predictions')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -259,13 +259,95 @@ elif page=='Race Calendar':
             try: save_dashboard(plan,updated,goals)
             except Exception: st.error('Save not confirmed. Check connection or reload if another session changed the record.')
             else: st.rerun()
+elif page=='Race Predictions':
+    import math
+    st.header('Race predictions & target tracking')
+    st.caption('Riegel race equivalence (exponent 1.06). Estimates assume comparable maximal efforts and adequate distance-specific endurance; they are not forecasts of future fitness.')
+    today=datetime.now(ZoneInfo('Europe/Dublin')).date()
+    def seconds(text):
+        parts=str(text).strip().split(':')
+        if len(parts) not in (2,3) or any(not x.isdigit() for x in parts): raise ValueError('Use MM:SS or HH:MM:SS')
+        vals=list(map(int,parts))
+        if vals[-1]>=60 or (len(vals)==3 and vals[-2]>=60): raise ValueError('Invalid time')
+        value=sum(v*60**i for i,v in enumerate(reversed(vals)))
+        if value<=0: raise ValueError('Time must be positive')
+        return value
+    def clock(v):
+        n=round(v); h,r=divmod(n,3600); m,sec=divmod(r,60)
+        return f'{h}:{m:02d}:{sec:02d}' if h else f'{m}:{sec:02d}'
+    def predict(e,d): return e['seconds']*(d/e['km'])**1.06
+    efforts=list(goals.get('race_efforts',[]))
+    st.subheader('Verified race or maximal effort results')
+    candidates=[r for r in globals().get('records',[]) if r.get('activity_type') in RUN_TYPES and (r.get('distance_km') or 0)>0 and (r.get('duration_seconds') or 0)>0]
+    candidates=sorted(candidates,key=lambda r:r['start_time'],reverse=True)
+    choice=st.selectbox('Optional Garmin activity to use as reference',[None]+list(range(len(candidates))),format_func=lambda i:'Manual entry' if i is None else f"{candidates[i]['activity_date']} · {candidates[i]['activity_name']} · {candidates[i]['distance_km']:.2f} km")
+    ref=candidates[choice] if choice is not None else None
+    with st.form('race_effort',clear_on_submit=True):
+        day=st.date_input('Effort date',date.fromisoformat(ref['activity_date']) if ref else today,max_value=today)
+        km=st.number_input('Official distance (km)',min_value=0.1,max_value=100.,value=round(ref['distance_km'],3) if ref and .1<=ref['distance_km']<=100 else 5.,format='%.3f')
+        time=st.text_input('Finish time (MM:SS or HH:MM:SS)',clock(ref['duration_seconds']) if ref else '')
+        label=st.text_input('Race / effort name',str(ref.get('activity_name') or '') if ref else '')
+        confirmed=st.checkbox('This was a maximal effort; distance and finish time are correct')
+        submit=st.form_submit_button('Save effort')
+    if submit:
+        try:
+            if not confirmed: raise ValueError('Confirm the effort first')
+            entry={'date':day.isoformat(),'km':float(km),'seconds':seconds(time),'name':label.strip() or 'Maximal effort'}
+            new=[e for e in efforts if (e['date'],e['km'],e['name'])!=(entry['date'],entry['km'],entry['name'])]+[entry]
+            save_dashboard(plan,races,{**goals,'race_efforts':new})
+        except Exception as exc: st.error(f'Could not save effort: {exc}')
+        else: st.rerun()
+    efforts=sorted(efforts,key=lambda e:e['date'])
+    if efforts:
+        st.dataframe(pd.DataFrame([{'Date':e['date'],'Effort':e['name'],'Distance km':e['km'],'Time':clock(e['seconds'])} for e in efforts]),hide_index=True)
+        remove=st.selectbox('Remove an incorrect effort',[-1]+list(range(len(efforts))),format_func=lambda i:'Select effort' if i==-1 else f"{efforts[i]['date']} · {efforts[i]['name']} · {clock(efforts[i]['seconds'])}")
+        if st.button('Delete selected effort',disabled=remove==-1):
+            try: save_dashboard(plan,races,{**goals,'race_efforts':[e for i,e in enumerate(efforts) if i!=remove]})
+            except Exception: st.error('Save not confirmed; reload database.')
+            else: st.rerun()
+        latest=efforts[-1]
+        st.caption(f"Reference: {latest['name']} on {latest['date']} · {latest['km']:.2f} km in {clock(latest['seconds'])}. Age: {(today-date.fromisoformat(latest['date'])).days} days.")
+        distances={'3 km':3,'5 km':5,'6 km':6,'10 km':10,'6 miles':9.656064,'Half marathon':21.0975}
+        cols=st.columns(3)
+        for i,(name,d) in enumerate(distances.items()):
+            t=predict(latest,d); cols[i%3].metric(name,clock(t)); cols[i%3].caption(format_pace(t/60/d))
+        selected=st.selectbox('Prediction progression distance',list(distances),index=1)
+        d=distances[selected]
+        daily={}
+        for e in efforts: daily[e['date']]=min(daily.get(e['date'],float('inf')),predict(e,d))
+        fig=go.Figure(go.Scatter(x=list(daily),y=list(daily.values()),mode='lines+markers',name='Race equivalent',customdata=[clock(v) for v in daily.values()],hovertemplate='%{x}: %{customdata}<extra></extra>',line=dict(color='#60A5FA')))
+        lo,hi=min(daily.values()),max(daily.values()); ticks=list(range(max(0,int(lo//30)*30-30),int(hi//30)*30+61,30))
+        if len(ticks)>12: ticks=ticks[::math.ceil(len(ticks)/12)]
+        fig.update_layout(template='plotly_dark',title=f'{selected} race-equivalent progression',yaxis=dict(tickvals=ticks,ticktext=[clock(v) for v in ticks],autorange='reversed'),xaxis=dict(type='date'))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption('Best equivalent per recorded day. Lower times are better. No values are invented between efforts.')
+        v=latest['km']*1000/(latest['seconds']/60); t=latest['seconds']/60
+        vdot=(-4.60+0.182258*v+0.000104*v*v)/(0.8+0.1894393*math.exp(-0.012778*t)+0.2989558*math.exp(-0.1932605*t))
+        st.metric('Race-derived VDOT estimate',f'{vdot:.1f}')
+    else: st.info('Add a recent race or maximal effort to unlock predictions. Ordinary training runs and Garmin VO₂ max are not treated as race results.')
+    st.subheader('Upcoming race targets')
+    upcoming=races[(races['Date']>=today)&(~races['Status'].isin(['Cancelled','Completed']))].sort_values('Date')
+    for i,r in upcoming.iterrows():
+        with st.container(border=True):
+            st.markdown(f"**{r['Race']}** · {r['Date']:%d %b %Y} · {r['Status']}")
+            a,b,c=st.columns(3); a.metric('Days to race',(r['Date']-today).days)
+            try: target=seconds(r['Target'])
+            except ValueError: b.metric('Target','—'); continue
+            d=float(r['Distance km']); b.metric('Target pace',format_pace(target/60/d))
+            if efforts:
+                estimate=predict(latest,d); gap=round(estimate-target)
+                c.metric('Race equivalent',clock(estimate),delta=f'{gap:+d} s vs target',delta_color='inverse')
+            with st.expander('Even-pace race splits'):
+                points=list(range(1,int(d)+1)); points += [d] if not points or d>points[-1]+1e-8 else []
+                st.dataframe(pd.DataFrame([{'Distance km':round(k,3),'Elapsed target':clock(target*k/d)} for k in points]),hide_index=True)
+    st.caption(f"Saved threshold estimate: {goals['threshold']}/km. This is a manual setting, not a race-derived measurement.")
 elif page=='Settings & Backup':
     st.header('Settings & Backup')
     with st.form('goals'):
         threshold=st.text_input('Estimated threshold pace (min/km)',goals['threshold']); pb=st.text_input('Historical 5K PB',goals['pb']); peak=st.number_input('Peak weekly mileage target',min_value=0,max_value=250,value=int(goals['peak']))
         save=st.form_submit_button('Save goals')
     if save:
-        try: save_dashboard(plan,races,{'threshold':threshold,'pb':pb,'peak':int(peak)})
+        try: save_dashboard(plan,races,{**goals,'threshold':threshold,'pb':pb,'peak':int(peak)})
         except Exception: st.error('Save not confirmed. Check connection or reload if another session changed the record.')
         else: st.rerun()
     st.info('Saved changes are stored in Supabase. Keep periodic independent backups.')
@@ -362,7 +444,7 @@ elif page=='Performance':
         if data.empty: st.info(f'{title}: no matching data yet.')
         else:
             data['Pace display']=data['Pace'].map(format_pace)
-            fig=px.scatter(data,x='Date',y=col,color='Session',hover_data=['Pace display','Actual km','Duration min'],title=title,template='plotly_dark')
+            fig=px.line(data.sort_values('Date'),x='Date',y=col,color='Session',markers=True,hover_data=['Pace display','Actual km','Duration min'],title=title,template='plotly_dark')
             if col=='Pace': fig.update_yaxes(autorange='reversed')
             st.plotly_chart(fig,use_container_width=True)
     st.caption('Threshold points represent whole-session average pace, not threshold interval pace. Terrain, recovery intervals and weather can affect comparisons. These charts do not estimate physiological fitness or injury risk.')
@@ -386,7 +468,7 @@ elif page=='Performance':
         for box,label,col in [(a,'7-day Garmin load','7-day load'),(b,'28-day Garmin load','28-day load')]:
             v=loadframe[col].iloc[-1]; box.metric(label,f'{v:.0f}' if pd.notna(v) else '—')
         c.metric('Runs in last 7 days',int(active.tail(7).sum()))
-        st.plotly_chart(px.line(loadframe,x='Date',y=['7-day load','28-day load'],title='Rolling Garmin running load',template='plotly_dark',labels={'value':'Garmin load','variable':'Window'}),use_container_width=True)
+        st.plotly_chart(px.line(loadframe,x='Date',y=['7-day load','28-day load'],markers=True,title='Rolling Garmin running load',template='plotly_dark',labels={'value':'Garmin load','variable':'Window'}),use_container_width=True)
         st.caption('Calendar-day sums; days without imported runs count as zero. Missing load on a recorded run invalidates its window. Incomplete import history can underestimate load.')
         vo=g.dropna(subset=['vo2_max']).groupby('Day')['vo2_max'].mean().sort_index().to_frame('Daily VO₂ max')
         if not vo.empty:
@@ -412,7 +494,7 @@ elif page=='Performance':
         if v.empty: st.info('No matching runs with distance, duration and heart rate.')
         else:
             v=v.copy(); v['Pace display']=v['Pace'].map(format_pace)
-            st.plotly_chart(px.scatter(v,x='Day',y='Efficiency',color='activity_type',hover_data=['Pace display','average_hr'],title='Aerobic efficiency (metres/min per bpm)',template='plotly_dark'),use_container_width=True)
+            st.plotly_chart(px.line(v.sort_values('Day'),x='Day',y='Efficiency',color='activity_type',markers=True,hover_data=['Pace display','average_hr'],title='Aerobic efficiency (metres/min per bpm)',template='plotly_dark'),use_container_width=True)
             st.plotly_chart(px.scatter(v,x='average_hr',y='Pace',color='activity_type',hover_data=['activity_date','Pace display'],title='Pace versus average heart rate',template='plotly_dark').update_yaxes(autorange='reversed'),use_container_width=True)
         st.caption('Higher efficiency can indicate improvement under comparable conditions. Easy classification uses the planned session on an unambiguous date, not verified workout intensity. Terrain, heat, treadmill calibration and fatigue affect comparisons.')
 elif page=='Garmin Connect':
