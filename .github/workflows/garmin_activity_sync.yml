@@ -1,0 +1,39 @@
+
+name: Garmin Detailed Activity Sync
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: garmin-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          pip install supabase
+          pip install garmin-connect-personal-api-python==1.1.0
+          pip install fitparse==1.2.0
+
+      - name: Import detailed Garmin activities
+        env:
+          GARMIN_API_KEY: ${{ secrets.GARMIN_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python -u garmin_activity_sync.py
