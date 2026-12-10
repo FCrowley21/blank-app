@@ -103,7 +103,7 @@ if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_vers
 st.markdown('''<style>div[data-testid="stMetric"] {background:#F3F2EE;padding:16px;border:1px solid #D5D5D5;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;} h1,h2,h3 {color:#123C58 !important;} [data-testid="stAppViewContainer"] {background:#FFFFFF;} [data-testid="stSidebar"] {background:#F3F2EE;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
 page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Race Predictions','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker','Advanced Analytics'])
-st.sidebar.caption('Version 3.4 · Overview redesign')
+st.sidebar.caption('Version 3.4.1 · Colour-coded training week')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -253,19 +253,26 @@ if page=='Overview':
         month=overview_plan[overview_plan['Date'].map(lambda d:d.year==today.year and d.month==today.month)]
         tile('Monthly mileage',fmt(month['Actual km'].sum(min_count=1),' km'),f'{today:%B} · {fmt(month["Planned km"].sum(min_count=1)," km")} planned')
     st.subheader('This week’s training')
+    session_colors={
+        'Easy':('#EAF5EE','#27864A'), 'Recovery':('#E5F5F2','#0D9488'),
+        'Threshold':('#FFF0DF','#B96505'), 'Intervals':('#FDEBEC','#C62828'),
+        'Long run':('#E8F0FC','#2563EB'), 'Hill sprints':('#F3E9FC','#9333EA'),
+        'Strides':('#F3E9FC','#9333EA'), 'Race':('#FFF5D6','#946900'),
+        'Rest':('#F1F2F4','#737B87'), 'Strength':('#EDEAF8','#6554A4'),
+        'Cycling':('#E5F3FA','#16749B'), 'Swimming':('#E5F3FA','#16749B'),
+    }
     days=st.columns(7)
     for i,col in enumerate(days):
         day=monday.date()+timedelta(days=i); rows=plan[plan['Date']==day]
         logged=overview_plan[overview_plan['Date']==day]['Actual km'].sum(min_count=1)
         target=rows['Planned km'].sum(min_count=1)
         session=' / '.join(rows['Session'].tolist()) or 'Unplanned'
+        kinds=rows['Session'].unique().tolist()
+        bg,accent=session_colors.get(kinds[0],('#F1F2F4','#737B87')) if len(kinds)==1 else ('#F1F2F4','#737B87')
+        border=accent if day==today else '#E1E5E8'
+        status='Today' if day==today else ('Mileage logged' if pd.notna(logged) and logged>0 else '')
         with col:
-            with st.container(border=True):
-                st.caption(day.strftime('%a %d'))
-                st.markdown('**'+esc(session)+'**')
-                st.write(fmt(target,' km'))
-                st.caption('Logged: '+fmt(logged,' km'))
-                if day==today: st.caption('Today')
+            st.markdown(f'<div style="background:{bg};border:1px solid {border};border-top:5px solid {accent};border-radius:12px;padding:12px;min-height:155px;overflow-wrap:anywhere"><div style="color:{accent};font-size:12px;font-weight:700">{day:%a %d}</div><div style="color:#123C58;font-weight:700;margin:8px 0">{esc(session)}</div><div style="color:{accent};font-size:21px;font-weight:750">{esc(fmt(target," km"))}</div><div style="color:#526171;font-size:12px;margin-top:6px">Logged: {esc(fmt(logged," km"))}</div><div style="color:{accent};font-size:11px;font-weight:600;margin-top:5px">{esc(status)}</div></div>',unsafe_allow_html=True)
     left,right=st.columns([2,1])
     with left:
         with st.container(border=True):
