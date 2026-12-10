@@ -1,32 +1,13 @@
-
 import os
 import io
-import json
 import zipfile
 
+from collections import Counter, defaultdict
+from fitparse import FitFile
 from garmin_personal_api import (
     GarminPersonalApiClient,
     PersonalApiAuthenticator,
 )
-
-
-def describe(data):
-    if isinstance(data, dict):
-        return {
-            key: describe(value)
-            for key, value in data.items()
-        }
-
-    if isinstance(data, list):
-        return {
-            "count": len(data),
-            "example_structure": (
-                describe(data[0]) if data else None
-            ),
-        }
-
-    return type(data).__name__
-
 
 with PersonalApiAuthenticator() as auth:
     token = auth.obtain_token(
@@ -58,64 +39,125 @@ with GarminPersonalApiClient(
     ]
 
     if not runs:
-        raise RuntimeError("No recent running activities found.")
+        raise RuntimeError("No running activities found.")
 
-    activity_id = runs[0]["activityId"]
+    selected = {}
 
-    print("Recent running activity found.")
+    for activity in runs:
+        activity_type = activity["activityType"]["typeKey"]
 
-    print("\n=== ACTIVITY DETAILS ===")
+        if activity_type not in selected:
+            selected[activity_type] = activity
 
-    try:
-        details = client.get_activity(activity_id)
-        print(json.dumps(describe(details), indent=2))
-    except Exception as error:
-        print("FAILED:", type(error).__name__)
+    for activity_type, activity in selected.items():
 
-    print("\n=== WORKOUT DETAILS ===")
+        print("\n" + "=" * 60)
+        print("ACTIVITY TYPE:", activity_type)
+        print("=" * 60)
 
-    try:
-        workout = client.get_activity_workouts(activity_id)
-        print(json.dumps(describe(workout), indent=2))
-    except Exception as error:
-        print("FAILED:", type(error).__name__)
+        raw = client.download_activity(
+            activity["activityId"]
+        )
 
-    print("\n=== ORIGINAL ACTIVITY FILE ===")
+        if zipfile.is_zipfile(io.BytesIO(raw)):
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                fit_names = [
+                    name for name in archive.namelist()
+                    if name.lower().endswith(".fit")
+                ]
 
-    try:
-        raw = client.download_activity(activity_id)
+                if not fit_names:
+                    print("No FIT file found.")
+                    continue
 
-        print("Download successful.")
-        print("Response type:", type(raw).__name__)
+                fit_data = archive.read(fit_names[0])
+        else:
+            fit_data = raw
 
-        if isinstance(raw, bytes):
-            print("File size:", len(raw), "bytes")
+        fit = FitFile(io.BytesIO(fit_data))
 
-            if zipfile.is_zipfile(io.BytesIO(raw)):
-                with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                    files = archive.infolist()
+        message_counts = Counter()
+        field_counts = defaultdict(Counter)
+        field_units = defaultdict(dict)
+        timestamps = []
 
-                    print("ZIP archive confirmed.")
-                    print("Number of files:", len(files))
+        for message in fit.get_messages():
 
-                    for file in files:
-                        extension = os.path.splitext(
-                            file.filename
-                        )[1]
+            name = message.name
+            message_counts[name] += 1
 
-                        print(
-                            "File type:", extension,
-                            "| Size:", file.file_size,
-                            "bytes"
-                        )
+            for field in message:
 
-            elif len(raw) >= 12 and raw[8:12] == b".FIT":
-                print("Direct FIT file confirmed.")
+                if field.value is None:
+                    continue
 
-            else:
-                print("Unrecognised file format.")
+                field_counts[name][field.name] += 1
+                field_units[name][field.name] = field.units
 
-    except Exception as error:
-        print("FAILED:", type(error).__name__)
+                if name == "record" and field.name == "timestamp":
+                    timestamps.append(field.value)
 
-print("\nActivity diagnostic complete.")
+        print("\nMESSAGE COUNTS")
+
+        for name, count in sorted(message_counts.items()):
+            print(f"{name}: {count}")
+
+        important_messages = [
+            "record",
+            "lap",
+            "session",
+            "event",
+            "workout_step",
+        ]
+
+        for name in important_messages:
+
+            print(f"\n=== {name.upper()} FIELDS ===")
+
+            total = message_counts[name]
+
+            if not total:
+                print("No messages found.")
+                continue
+
+            for field, count in sorted(
+                field_counts[name].items()
+            ):
+                units = field_units[name].get(field) or "-"
+                coverage = 100 * count / total
+
+                print(
+                    f"{field} | "
+                    f"Units: {units} | "
+                    f"Coverage: {coverage:.1f}%"
+                )
+
+        print("\n=== RECORDING FREQUENCY ===")
+
+        if len(timestamps) > 1:
+
+            intervals = [
+                (b - a).total_seconds()
+                for a, b in zip(
+                    timestamps[:-1],
+                    timestamps[1:]
+                )
+                if b > a
+            ]
+
+            if intervals:
+                print(
+                    "Average recording interval:",
+                    round(sum(intervals) / len(intervals), 2),
+                    "seconds"
+                )
+
+                print(
+                    "Most common recording intervals:",
+                    Counter(intervals).most_common(5)
+                )
+
+        print("FIT inspection complete.")
+
+print("\nAll diagnostics complete.")
+
