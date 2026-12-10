@@ -1,6 +1,8 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
+from zoneinfo import ZoneInfo
 import json
 from datetime import date, timedelta, datetime, timezone
 from supabase import create_client
@@ -97,10 +99,10 @@ if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_vers
         if st.button('Retry connection'): st.rerun()
         st.stop()
 
-st.markdown('''<style>div[data-testid="stMetric"] {background:#1B2230;padding:16px;border:1px solid #293548;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;}</style>''',unsafe_allow_html=True)
+st.markdown('''<style>div[data-testid="stMetric"] {background:#243247;padding:16px;border:1px solid #43536B;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;} [data-testid="stAppViewContainer"] {background:#0B1120;} [data-testid="stSidebar"] {background:#172033;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
 page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker'])
-st.sidebar.caption('Version 2.5.2 · Garmin season integration')
+st.sidebar.caption('Version 2.7 · Automatic planner')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -122,34 +124,90 @@ def weekly():
     return d.groupby('Week')[['Planned km','Actual km']].sum(min_count=1).reset_index()
 
 def countdowns():
-    upcoming=races[races['Date']>=date.today()].sort_values('Date').head(4)
+    upcoming=races[races['Date']>=datetime.now(ZoneInfo("Europe/Dublin")).date()].sort_values('Date').head(4)
     if upcoming.empty: st.info('No upcoming races entered.')
     for _,r in upcoming.iterrows():
         with st.container(border=True):
             a,b,c=st.columns([2,1,1]); a.subheader(str(r['Race'])); a.caption(f"{r['Date']:%d/%m/%Y} · {r['Status']}")
-            b.metric('Days to go',(r['Date']-date.today()).days); c.metric('Target',str(r['Target']))
+            b.metric('Days to go',(r['Date']-datetime.now(ZoneInfo("Europe/Dublin")).date()).days); c.metric('Target',str(r['Target']))
+
+def fill_garmin_fields(subset, records):
+    updated=subset.copy(); changed=0; skipped=0
+    for day in sorted(set(r['activity_date'] for r in records)):
+        group=[r for r in records if r['activity_date']==day and r.get('activity_type') in RUN_TYPES]
+        if not group: continue
+        idx=updated.index[updated['Date']==date.fromisoformat(day)].tolist()
+        if len(idx)!=1: skipped+=1; continue
+        i=idx[0]
+        if updated.at[i,'Session'] not in ['Easy','Recovery','Threshold','Intervals','Long run','Hill sprints','Strides','Race']: skipped+=1; continue
+        if any(r.get('distance_km') is None or r.get('duration_seconds') is None for r in group): skipped+=1; continue
+        km=sum(r['distance_km'] for r in group); sec=sum(r['duration_seconds'] for r in group)
+        if km<=0 or sec<=0: skipped+=1; continue
+        existing=updated.at[i,'Actual km']
+        existing_duration=updated.at[i,'Duration min']
+        if pd.notna(existing) and (existing<=0 or abs(existing-km)>0.1): skipped+=1; continue
+        if pd.notna(existing_duration) and abs(existing_duration-sec/60)>1: skipped+=1; continue
+        filled=False
+        if pd.isna(existing):
+            updated.at[i,'Actual km']=km; filled=True
+        if pd.isna(existing_duration):
+            updated.at[i,'Duration min']=sec/60; filled=True
+        if pd.isna(updated.at[i,'Avg HR']) and all(r.get('average_hr') is not None for r in group):
+            hr=sum(r['average_hr']*r['duration_seconds'] for r in group)/sec
+            if 20<=hr<=250:
+                updated.at[i,'Avg HR']=hr; filled=True
+        if filled: changed+=1
+    return updated, changed, skipped
+
+# Automatically fill missing fields on app reruns; never replace manual values.
+try:
+    records=get_database().table('garmin_activities').select('*').gte('activity_date',SEASON_START.isoformat()).lte('activity_date',datetime.now(ZoneInfo("Europe/Dublin")).date().isoformat()).limit(1000).execute().data or []
+    updated, changed, skipped=fill_garmin_fields(plan.reset_index(drop=True),records)
+    if changed:
+        save_dashboard(clean_plan(updated),races,goals)
+        plan=st.session_state.plan
+        st.session_state.pop('flash',None)
+        st.sidebar.success(f'Garmin filled {changed} training days')
+except Exception as e:
+    st.sidebar.warning(f'Automatic planner fill unavailable: {type(e).__name__}. Manual fill remains available.')
 
 if page=='Overview':
-    w=weekly(); monday=pd.Timestamp(date.today()-timedelta(days=date.today().weekday())); current=w[w['Week']==monday]
+    overview_plan=plan.copy()
+    try:
+        daily={}
+        for r in records:
+            if r.get('activity_type') in RUN_TYPES and r.get('distance_km') is not None:
+                day=date.fromisoformat(r['activity_date']); daily[day]=daily.get(day,0)+float(r['distance_km'])
+        # Garmin is authoritative for overview totals on recorded days, avoiding double counting.
+        overview_plan.loc[overview_plan['Date'].isin(daily),'Actual km']=float('nan')
+        extra=pd.DataFrame([{'Date':day,'Actual km':km,'Planned km':float('nan')} for day,km in daily.items()])
+        if not extra.empty: overview_plan=pd.concat([overview_plan,extra],ignore_index=True)
+    except Exception:
+        st.caption('Garmin mileage unavailable; showing saved planner mileage.')
+    overview_plan=overview_plan[overview_plan['Date']>=SEASON_START].copy()
+    overview_plan['Week']=pd.to_datetime(overview_plan['Date']).dt.to_period('W-SUN').dt.start_time
+    w=overview_plan.groupby('Week')[['Planned km','Actual km']].sum(min_count=1).reset_index(); monday=pd.Timestamp(datetime.now(ZoneInfo("Europe/Dublin")).date()-timedelta(days=datetime.now(ZoneInfo("Europe/Dublin")).date().weekday())); current=w[w['Week']==monday]
     planned=current['Planned km'].iloc[0] if not current.empty else 0
     actual=current['Actual km'].iloc[0] if not current.empty else None
     a,b,c,d=st.columns(4)
     a.metric('This week · planned',f'{planned:g} km' if pd.notna(planned) else '—'); b.metric('This week · logged',f'{actual:g} km' if pd.notna(actual) else '—')
     c.metric('Threshold estimate',goals['threshold']+'/km'); d.metric('Historical 5K PB',goals['pb'])
-    period=st.radio('Chart period',['Weekly','Monthly'],horizontal=True)
-    if period=='Monthly':
-        chart=plan.copy(); chart['Period']=pd.to_datetime(chart['Date']).dt.to_period('M').dt.start_time
-        chart=chart.groupby('Period')[['Planned km','Actual km']].sum(min_count=1).reset_index()
-    else: chart=w.rename(columns={'Week':'Period'})
-    for col in ['Planned km','Actual km']: chart[col]=pd.to_numeric(chart[col],errors='coerce').astype(float)
-    fig=px.bar(chart,x='Period',y=['Planned km','Actual km'],barmode='group',template='plotly_dark',color_discrete_sequence=['#3B82F6','#22C55E'],labels={'value':'Distance (km)','variable':'Mileage'})
-    fig.update_layout(paper_bgcolor='#0E1117',plot_bgcolor='#0E1117',legend_title_text='')
+    st.subheader('Weekly mileage')
+    chart=w.rename(columns={'Week':'Period'}).sort_values('Period')
+    past=chart[chart['Period']<=monday]
+    future=chart[chart['Period']>monday]
+    fig=go.Figure()
+    for frame,col,name,color in [(past,'Actual km','Actual mileage','#22C55E'),(future,'Planned km','Predicted mileage','#60A5FA')]:
+        fig.add_trace(go.Scatter(x=frame['Period'],y=frame[col],mode='lines+markers',name=name,line=dict(color=color,width=3),marker=dict(size=8),connectgaps=False,hovertemplate='%{x|%d %b %Y}<br>%{y:.2f} km<extra></extra>'))
+    fig.update_layout(template='plotly_dark',paper_bgcolor='#172033',plot_bgcolor='#172033',legend_title_text='',yaxis_title='Distance (km)',xaxis_title='Week beginning',legend=dict(orientation='h'),hovermode='x unified')
+    fig.update_xaxes(tickformat='%d %b',gridcolor='#34445A')
+    fig.update_yaxes(rangemode='tozero',gridcolor='#34445A')
     st.plotly_chart(fig,use_container_width=True)
-    st.caption('Actual mileage is blank until entered. Initial planned mileage is an editable example.')
+    st.caption('Actual mileage uses Garmin totals on recorded days and saved manual mileage otherwise. Predicted mileage is the saved plan for future weeks only. Missing actual values remain blank.')
     st.subheader('Upcoming races'); countdowns()
 elif page=='Training Planner':
     st.header('Training planner')
-    chosen=st.date_input('Select any date in the week',date.today(),format='DD/MM/YYYY')
+    chosen=st.date_input('Select any date in the week',datetime.now(ZoneInfo("Europe/Dublin")).date(),format='DD/MM/YYYY')
     start=chosen-timedelta(days=chosen.weekday()); end=start+timedelta(days=6)
     mask=(plan['Date']>=start)&(plan['Date']<=end)
     subset=plan.loc[mask].copy().reset_index(drop=True)
@@ -159,31 +217,7 @@ elif page=='Training Planner':
     if st.button('Fill empty fields from Garmin for this week'):
         try:
             records=get_database().table('garmin_activities').select('*').gte('activity_date',max(start,SEASON_START).isoformat()).lte('activity_date',end.isoformat()).limit(1000).execute().data or []
-            updated=subset.copy(); changed=0; skipped=0
-            for day in sorted(set(r['activity_date'] for r in records)):
-                group=[r for r in records if r['activity_date']==day and r.get('activity_type') in RUN_TYPES]
-                if not group: continue
-                idx=updated.index[updated['Date']==date.fromisoformat(day)].tolist()
-                if len(idx)!=1: skipped+=1; continue
-                i=idx[0]
-                if updated.at[i,'Session'] not in ['Easy','Recovery','Threshold','Intervals','Long run','Hill sprints','Strides','Race']: skipped+=1; continue
-                if any(r.get('distance_km') is None or r.get('duration_seconds') is None for r in group): skipped+=1; continue
-                km=sum(r['distance_km'] for r in group); sec=sum(r['duration_seconds'] for r in group)
-                if km<=0 or sec<=0: skipped+=1; continue
-                existing=updated.at[i,'Actual km']
-                existing_duration=updated.at[i,'Duration min']
-                if pd.notna(existing) and (existing<=0 or abs(existing-km)>0.1): skipped+=1; continue
-                if pd.notna(existing_duration) and abs(existing_duration-sec/60)>1: skipped+=1; continue
-                filled=False
-                if pd.isna(existing):
-                    updated.at[i,'Actual km']=km; filled=True
-                if pd.isna(existing_duration):
-                    updated.at[i,'Duration min']=sec/60; filled=True
-                if pd.isna(updated.at[i,'Avg HR']) and all(r.get('average_hr') is not None for r in group):
-                    hr=sum(r['average_hr']*r['duration_seconds'] for r in group)/sec
-                    if 20<=hr<=250:
-                        updated.at[i,'Avg HR']=hr; filled=True
-                if filled: changed+=1
+            updated, changed, skipped=fill_garmin_fields(subset, records)
             if changed:
                 save_dashboard(pd.concat([plan.loc[~mask],clean_plan(updated)],ignore_index=True).sort_values('Date'),races,goals)
                 st.session_state.flash=f'Filled {changed} days from Garmin; skipped {skipped} dates with conflicting entries or ambiguous sessions.'
@@ -230,10 +264,10 @@ elif page=='Settings & Backup':
         except Exception: st.error('Save not confirmed. Check connection or reload if another session changed the record.')
         else: st.rerun()
     st.info('Saved changes are stored in Supabase. Keep periodic independent backups.')
-    st.download_button('Download JSON backup',json.dumps(snapshot(plan,races,goals),indent=2),file_name=f'running_backup_{date.today()}.json',mime='application/json')
+    st.download_button('Download JSON backup',json.dumps(snapshot(plan,races,goals),indent=2),file_name=f'running_backup_{datetime.now(ZoneInfo("Europe/Dublin")).date()}.json',mime='application/json')
 elif page=='Performance':
     st.header('Performance Analytics')
-    today=date.today(); monday=pd.Timestamp(today-timedelta(days=today.weekday()))
+    today=datetime.now(ZoneInfo("Europe/Dublin")).date(); monday=pd.Timestamp(today-timedelta(days=today.weekday()))
     w=weekly().set_index('Week').sort_index()
     first=min(w.index.min(),monday-pd.Timedelta(weeks=4)) if not w.empty else monday-pd.Timedelta(weeks=4)
     last=max(w.index.max(),monday) if not w.empty else monday
