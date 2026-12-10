@@ -103,7 +103,7 @@ if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_vers
 st.markdown('''<style>div[data-testid="stMetric"] {background:#F3F2EE;padding:16px;border:1px solid #D5D5D5;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;} h1,h2,h3 {color:#123C58 !important;} [data-testid="stAppViewContainer"] {background:#FFFFFF;} [data-testid="stSidebar"] {background:#F3F2EE;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
 page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Race Predictions','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker','Advanced Analytics'])
-st.sidebar.caption('Version 3.5 · Race predictions redesign')
+st.sidebar.caption('Version 3.5.1 · Race predictions styling')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -351,7 +351,16 @@ elif page=='Race Calendar':
             except Exception: st.error('Save not confirmed. Check connection or reload if another session changed the record.')
             else: st.rerun()
 elif page=='Race Predictions':
-    import math
+    import math, html
+    def race_card(label,value,detail='',dark=False,accent='#B65B16'):
+        bg='#123C58' if dark else '#F3F2EE'
+        fg='#FFFFFF' if dark else '#123C58'
+        sub='#FFB77D' if dark else accent
+        esc=lambda x:html.escape(str(x))
+        st.markdown(f'<div style="background:{bg};border:1px solid {bg};border-top:4px solid #E87524;border-radius:12px;padding:15px 18px;min-height:110px"><div style="font-size:13px;font-weight:600;color:{sub}">{esc(label)}</div><div style="font-size:30px;font-weight:750;color:{fg};line-height:1.35">{esc(value)}</div><div style="font-size:13px;color:{sub};font-weight:600">{esc(detail)}</div></div>',unsafe_allow_html=True)
+    def target_gap(gap):
+        minutes,secs=divmod(abs(gap),60)
+        return f'{minutes}:{secs:02d} ' + ('behind target' if gap>0 else 'ahead of target' if gap<0 else 'on target')
     st.header('Race predictions & target tracking')
     st.caption('Race equivalents from confirmed maximal efforts · Riegel exponent 1.06')
     today=datetime.now(ZoneInfo('Europe/Dublin')).date()
@@ -364,20 +373,17 @@ elif page=='Race Predictions':
         cols=st.columns(3)
         for col,(name,d) in zip(cols,list(distances.items())[offset:offset+3]):
             with col:
-                with st.container(border=True):
-                    t=predict(latest,d) if latest else None
-                    st.metric(name,clock(t) if t is not None else '—')
-                    st.caption(format_pace(t/60/d) if t is not None else 'No confirmed reference effort')
+                t=predict(latest,d) if latest else None
+                race_card(name,clock(t) if t is not None else '—',format_pace(t/60/d) if t is not None else 'No confirmed reference effort')
     a,b=st.columns(2)
     vdot=None
     if latest:
         v=latest['km']*1000/(latest['seconds']/60); t=latest['seconds']/60
         vdot=(-4.60+0.182258*v+0.000104*v*v)/(0.8+0.1894393*math.exp(-0.012778*t)+0.2989558*math.exp(-0.1932605*t))
-    a.metric('Race-derived VDOT',f'{vdot:.1f}' if vdot is not None else '—')
+    with a: race_card('Race-derived VDOT',f'{vdot:.1f}' if vdot is not None else '—','From confirmed maximal effort',dark=True)
     vo=[r for r in globals().get('records',[]) if r.get('activity_type') in RUN_TYPES and r.get('vo2_max') is not None]
     vo=sorted(vo,key=lambda r:r.get('start_time') or '',reverse=True)
-    b.metric('Garmin VO₂ max',f"{vo[0]['vo2_max']:.1f}" if vo else '—')
-    if vo: b.caption('Latest imported estimate · '+vo[0]['activity_date'])
+    with b: race_card('Garmin VO₂ max',f"{vo[0]['vo2_max']:.1f}" if vo else '—','Latest estimate · '+vo[0]['activity_date'] if vo else 'No imported estimate',dark=True)
     if latest:
         st.caption(f"Reference: {latest['name']} · {latest['date']} · {latest['km']:.2f} km in {clock(latest['seconds'])}. Age: {(today-date.fromisoformat(latest['date'])).days} days.")
     else: st.info('Add a confirmed race or maximal effort using the form at the bottom of this page.')
@@ -400,13 +406,17 @@ elif page=='Race Predictions':
     for i,r in upcoming.iterrows():
         with st.container(border=True):
             st.markdown(f"**{r['Race']}** · {r['Date']:%d %b %Y} · {r['Status']}")
-            a,b,c=st.columns(3); a.metric('Days to race',(r['Date']-today).days)
+            a,b,c=st.columns(3)
+            with a: race_card('Days to race',(r['Date']-today).days)
             try: target=seconds(r['Target'])
-            except ValueError: b.metric('Target','—'); continue
-            d=float(r['Distance km']); b.metric('Target pace',format_pace(target/60/d))
+            except ValueError:
+                with b: race_card('Target','—')
+                continue
+            d=float(r['Distance km'])
+            with b: race_card('Target pace',format_pace(target/60/d),f'Finish target: {clock(target)}')
             if efforts:
                 estimate=predict(latest,d); gap=round(estimate-target)
-                c.metric('Race equivalent',clock(estimate),delta=f'{gap:+d} s vs target',delta_color='inverse')
+                with c: race_card('Race equivalent',clock(estimate),target_gap(gap),accent='#B65B16' if gap>0 else '#27864A')
             with st.expander('Even-pace race splits'):
                 points=list(range(1,int(d)+1)); points += [d] if not points or d>points[-1]+1e-8 else []
                 st.dataframe(pd.DataFrame([{'Distance km':round(k,3),'Elapsed target':clock(target*k/d)} for k in points]),hide_index=True)
