@@ -97,8 +97,8 @@ if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_vers
 
 st.markdown('''<style>div[data-testid="stMetric"] {background:#1B2230;padding:16px;border:1px solid #293548;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
-page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Settings & Backup','Performance','Personal Bests','Calculators','Recovery','Shoe Tracker'])
-st.sidebar.caption('Version 2.3 · Fitness tracking')
+page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker'])
+st.sidebar.caption('Version 2.4 · Garmin Connect')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -289,35 +289,64 @@ elif page=='Performance':
             if col=='Pace': fig.update_yaxes(autorange='reversed')
             st.plotly_chart(fig,use_container_width=True)
     st.caption('Threshold points represent whole-session average pace, not threshold interval pace. Terrain, recovery intervals and weather can affect comparisons. These charts do not estimate physiological fitness or injury risk.')
+elif page=='Garmin Connect':
+    st.header('Garmin Connect')
+    st.caption('Import activity summaries into your private database. Training Planner is not modified.')
+    limit=st.selectbox('Recent activities to retrieve',[5,10,25,50,100],index=0)
+    if st.button('Preview Garmin activities'):
+        try:
+            from garmin_personal_api import GarminPersonalApiClient, PersonalApiAuthenticator
+            with st.spinner('Retrieving activities...'):
+                with PersonalApiAuthenticator() as auth:
+                    token=auth.obtain_token(st.secrets['garmin']['api_key'])
+                with GarminPersonalApiClient(token.access_token) as client:
+                    activities=client.search_activities(start=0,limit=limit)
+                if not isinstance(activities,list): raise ValueError('Unexpected response')
+                rows={}
+                mapping={'distance_km':'distance','duration_seconds':'duration','average_hr':'averageHR','max_hr':'maxHR','average_cadence':'averageRunningCadenceInStepsPerMinute','elevation_gain':'elevationGain','calories':'calories','vo2_max':'vO2MaxValue','aerobic_effect':'aerobicTrainingEffect','anaerobic_effect':'anaerobicTrainingEffect','training_load':'activityTrainingLoad','average_power':'avgPower'}
+                extras=['movingDuration','elapsedDuration','averageSpeed','maxSpeed','avgGradeAdjustedSpeed','normPower','maxPower','avgVerticalOscillation','avgGroundContactTime','avgStrideLength','avgVerticalRatio','differenceBodyBattery','trainingEffectLabel']+[f'hrTimeInZone_{i}' for i in range(1,6)]+[f'powerTimeInZone_{i}' for i in range(1,6)]
+                for a in activities:
+                    row={'activity_id':int(a['activityId']),'activity_name':a.get('activityName'),'activity_type':a.get('activityType',{}).get('typeKey'),'start_time':datetime.fromisoformat(a['startTimeGMT']).replace(tzinfo=timezone.utc).isoformat(),'activity_date':date.fromisoformat(a['startTimeLocal'][:10]).isoformat(),'metrics':{k:a[k] for k in extras if k in a}}
+                    for dest,src in mapping.items():
+                        val=a.get(src)
+                        row[dest]=float(val)/ (1000 if dest=='distance_km' else 1) if val is not None else None
+                    rows[row['activity_id']]=row
+                st.session_state.garmin_preview=list(rows.values())
+                st.success(f'Retrieved {len(rows)} activities.')
+        except Exception as e:
+            st.session_state.pop('garmin_preview',None)
+            st.error(f'Garmin retrieval failed: {type(e).__name__}')
+    def activity_table(rows):
+        df=pd.DataFrame(rows)
+        if df.empty: return df
+        df['Pace']= (pd.to_numeric(df['duration_seconds'],errors='coerce')/60/pd.to_numeric(df['distance_km'],errors='coerce').where(lambda x:x>0)).map(format_pace)
+        return df[['activity_date','activity_name','activity_type','distance_km','duration_seconds','Pace','average_hr','training_load']].rename(columns={'activity_date':'Date','activity_name':'Activity','activity_type':'Type','distance_km':'Distance km','duration_seconds':'Duration sec','average_hr':'Avg HR','training_load':'Garmin load'})
+    preview=st.session_state.get('garmin_preview',[])
+    if preview:
+        st.subheader('Import preview')
+        st.dataframe(activity_table(preview),hide_index=True,use_container_width=True)
+        if st.button('Save activities to Supabase'):
+            try:
+                get_database().table('garmin_activities').upsert(preview,on_conflict='activity_id').execute()
+                st.session_state.pop('garmin_preview',None)
+                st.success(f'Saved or updated {len(preview)} unique activities.')
+            except Exception as e: st.error(f'Import failed: {type(e).__name__}')
+    st.divider()
+    st.subheader('Saved activity history')
+    try:
+        db=get_database().table('garmin_activities')
+        result=db.select('*',count='exact').order('activity_date',desc=True).limit(1000).execute()
+        rows=result.data or []
+        st.metric('Stored activities',result.count if result.count is not None else len(rows))
+        if rows:
+            st.caption('Latest 1,000 stored activities at most. Pace is calculated from recorded duration and distance; non-running pace is not a running fitness metric.')
+            st.dataframe(activity_table(rows),hide_index=True,use_container_width=True)
+            runs=pd.DataFrame([r for r in rows if r.get('activity_type') in ['running','treadmill_running','trail_running','track_running','indoor_running','virtual_running']])
+            if not runs.empty:
+                st.metric('Running distance in displayed history',f"{runs['distance_km'].sum():.2f} km")
+                if runs['training_load'].notna().any():
+                    st.plotly_chart(px.bar(runs,x='activity_date',y='training_load',title='Garmin running activity load',template='plotly_dark'),use_container_width=True)
+        else: st.info('No saved Garmin activities yet.')
+    except Exception as e: st.error(f'Could not load Garmin history: {type(e).__name__}')
 else:
     st.header(page); st.info('Coming in a future update.')
-
-if st.sidebar.button("Test Garmin Connection"):
-    st.sidebar.info("Connection test started")
-
-    try:
-        from garmin_personal_api import (
-            GarminPersonalApiClient,
-            PersonalApiAuthenticator,
-        )
-
-        st.sidebar.success("Garmin package loaded")
-
-        api_key = st.secrets["garmin"]["api_key"]
-        st.sidebar.success("API key found")
-
-        with PersonalApiAuthenticator() as auth:
-            token = auth.obtain_token(api_key)
-
-        st.sidebar.success("Authentication successful")
-
-        with GarminPersonalApiClient(token.access_token) as client:
-            activities = client.search_activities(
-                start=0, limit=5
-            )
-
-        st.sidebar.success("Activities retrieved")
-        st.json(activities)
-
-    except Exception as e:
-        st.sidebar.error(f"Error: {type(e).__name__}")
