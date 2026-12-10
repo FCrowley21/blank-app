@@ -291,3 +291,29 @@ elif page=='Performance':
     st.caption('Threshold points represent whole-session average pace, not threshold interval pace. Terrain, recovery intervals and weather can affect comparisons. These charts do not estimate physiological fitness or injury risk.')
 else:
     st.header(page); st.info('Coming in a future update.')
+
+if st.sidebar.button("Test Garmin Connection"):
+    try:
+        from garmin_personal_api import (
+            GarminPersonalApiClient,
+            PersonalApiAuthenticator,
+        )
+
+        with st.spinner("Connecting to Garmin..."):
+            api_key = st.secrets["garmin"]["api_key"]
+
+            with PersonalApiAuthenticator() as auth:
+                token = auth.obtain_token(api_key)
+
+            with GarminPersonalApiClient(token.access_token) as client:
+                activities = client.search_activities(
+                    start=0, limit=5
+                )
+
+        st.success("Garmin connected successfully!")
+        st.subheader("Latest Garmin Activities")
+        st.json(activities)
+
+    except Exception as e:
+        st.error(f"Garmin connection failed: {type(e).__name__}")
+
