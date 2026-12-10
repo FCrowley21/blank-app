@@ -6,6 +6,7 @@ from datetime import date, timedelta, datetime, timezone
 from supabase import create_client
 
 st.set_page_config(page_title='Running Performance Lab', page_icon='🏃', layout='wide')
+RUN_TYPES=['running','treadmill_running','trail_running','track_running','indoor_running','virtual_running']
 TYPES=['Easy','Recovery','Threshold','Intervals','Long run','Hill sprints','Strides','Race','Strength','Cycling','Swimming','Rest']
 BASE_COLS=['Date','Session','Planned km','Actual km','Notes']
 EXTRA_COLS=['Duration min','Avg HR','RPE']
@@ -98,7 +99,7 @@ if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_vers
 st.markdown('''<style>div[data-testid="stMetric"] {background:#1B2230;padding:16px;border:1px solid #293548;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
 page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker'])
-st.sidebar.caption('Version 2.4 · Garmin Connect')
+st.sidebar.caption('Version 2.5 · Garmin season integration')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -153,6 +154,32 @@ elif page=='Training Planner':
     subset=plan.loc[mask].copy().reset_index(drop=True)
     if subset.empty: subset=clean_plan(pd.DataFrame([[start+timedelta(days=i),'Rest',0.,None,''] for i in range(7)],columns=BASE_COLS))
     st.caption(f'{start:%d/%m/%Y} – {end:%d/%m/%Y}')
+    st.caption('Garmin integration: fill empty actual fields for unambiguous single-session dates. Existing entries are preserved.')
+    if st.button('Fill empty fields from Garmin for this week'):
+        try:
+            records=get_database().table('garmin_activities').select('*').gte('activity_date',max(start,date(2026,11,30)).isoformat()).lte('activity_date',end.isoformat()).limit(1000).execute().data or []
+            updated=subset.copy(); changed=0; skipped=0
+            for day in sorted(set(r['activity_date'] for r in records)):
+                group=[r for r in records if r['activity_date']==day and r.get('activity_type') in RUN_TYPES]
+                if not group: continue
+                idx=updated.index[updated['Date']==date.fromisoformat(day)].tolist()
+                if len(idx)!=1: skipped+=1; continue
+                i=idx[0]
+                if updated.at[i,'Session'] not in ['Easy','Recovery','Threshold','Intervals','Long run','Hill sprints','Strides','Race']: skipped+=1; continue
+                if any(pd.notna(updated.at[i,c]) for c in ['Actual km','Duration min','Avg HR']): skipped+=1; continue
+                if any(r.get('distance_km') is None or r.get('duration_seconds') is None for r in group): skipped+=1; continue
+                km=sum(r['distance_km'] for r in group); sec=sum(r['duration_seconds'] for r in group)
+                if km<=0 or sec<=0: skipped+=1; continue
+                updated.at[i,'Actual km']=km; updated.at[i,'Duration min']=sec/60
+                if all(r.get('average_hr') is not None for r in group): updated.at[i,'Avg HR']=sum(r['average_hr']*r['duration_seconds'] for r in group)/sec
+                changed+=1
+            if changed:
+                save_dashboard(pd.concat([plan.loc[~mask],clean_plan(updated)],ignore_index=True).sort_values('Date'),races,goals)
+                st.session_state.flash=f'Filled {changed} days from Garmin; skipped {skipped} dates with existing entries or ambiguous sessions.'
+                st.rerun()
+            else: st.info(f'No empty matching sessions filled. Skipped {skipped} dates; review manually if needed.')
+        except Exception as e: st.error(f'Garmin planner update failed: {type(e).__name__}')
+
     st.caption('Optional: enter total session minutes, average heart rate and whole-session RPE (1–10). Pace is calculated after saving.')
     with st.form('week_editor'):
         edited=st.data_editor(subset,num_rows='dynamic',hide_index=True,use_container_width=True,key=f'week_{start}_{st.session_state.rev}',column_config={'Date':st.column_config.DateColumn(format='DD/MM/YYYY',required=True),'Session':st.column_config.SelectboxColumn(options=TYPES,required=True),'Planned km':st.column_config.NumberColumn(min_value=0.,format='%.2f'),'Actual km':st.column_config.NumberColumn(min_value=0.,format='%.2f'),'Duration min':st.column_config.NumberColumn(min_value=0.01,max_value=1440.,format='%.2f'),'Avg HR':st.column_config.NumberColumn(min_value=20.,max_value=250.,format='%.0f'),'RPE':st.column_config.NumberColumn(min_value=1.,max_value=10.,format='%.1f')})
@@ -291,7 +318,7 @@ elif page=='Performance':
     st.caption('Threshold points represent whole-session average pace, not threshold interval pace. Terrain, recovery intervals and weather can affect comparisons. These charts do not estimate physiological fitness or injury risk.')
 elif page=='Garmin Connect':
     st.header('Garmin Connect')
-    st.caption('Import activity summaries into your private database. Training Planner is not modified.')
+    st.caption('Current season: 30 November 2026 onwards. Older stored activities are retained.')
     limit=st.selectbox('Recent activities to retrieve',[5,10,25,50,100],index=0)
     if st.button('Preview Garmin activities'):
         try:
@@ -310,7 +337,7 @@ elif page=='Garmin Connect':
                     for dest,src in mapping.items():
                         val=a.get(src)
                         row[dest]=float(val)/ (1000 if dest=='distance_km' else 1) if val is not None else None
-                    rows[row['activity_id']]=row
+                    if row['activity_date'] >= '2026-11-30': rows[row['activity_id']]=row
                 st.session_state.garmin_preview=list(rows.values())
                 st.success(f'Retrieved {len(rows)} activities.')
         except Exception as e:
@@ -319,8 +346,11 @@ elif page=='Garmin Connect':
     def activity_table(rows):
         df=pd.DataFrame(rows)
         if df.empty: return df
+        df['duration_seconds']=pd.to_numeric(df['duration_seconds'],errors='coerce')
         df['Pace']= (pd.to_numeric(df['duration_seconds'],errors='coerce')/60/pd.to_numeric(df['distance_km'],errors='coerce').where(lambda x:x>0)).map(format_pace)
-        return df[['activity_date','activity_name','activity_type','distance_km','duration_seconds','Pace','average_hr','training_load']].rename(columns={'activity_date':'Date','activity_name':'Activity','activity_type':'Type','distance_km':'Distance km','duration_seconds':'Duration sec','average_hr':'Avg HR','training_load':'Garmin load'})
+        df['duration_seconds']=df['duration_seconds'].map(lambda x: str(timedelta(seconds=round(x))) if pd.notna(x) else '—')
+        for c,n in [('distance_km',2),('average_hr',0),('training_load',1)]: df[c]=pd.to_numeric(df[c],errors='coerce').round(n)
+        return df[['activity_date','activity_name','activity_type','distance_km','duration_seconds','Pace','average_hr','training_load']].rename(columns={'activity_date':'Date','activity_name':'Activity','activity_type':'Type','distance_km':'Distance km','duration_seconds':'Duration','average_hr':'Avg HR','training_load':'Garmin load'})
     preview=st.session_state.get('garmin_preview',[])
     if preview:
         st.subheader('Import preview')
@@ -335,15 +365,23 @@ elif page=='Garmin Connect':
     st.subheader('Saved activity history')
     try:
         db=get_database().table('garmin_activities')
-        result=db.select('*',count='exact').order('activity_date',desc=True).limit(1000).execute()
+        result=db.select('*',count='exact').gte('activity_date','2026-11-30').order('activity_date',desc=True).limit(1000).execute()
         rows=result.data or []
-        st.metric('Stored activities',result.count if result.count is not None else len(rows))
+        st.metric('Stored season activities',result.count if result.count is not None else len(rows))
         if rows:
-            st.caption('Latest 1,000 stored activities at most. Pace is calculated from recorded duration and distance; non-running pace is not a running fitness metric.')
+            st.caption('Latest 1,000 season activities at most. Pace is calculated from recorded duration and distance; non-running pace is not a running fitness metric.')
             st.dataframe(activity_table(rows),hide_index=True,use_container_width=True)
             runs=pd.DataFrame([r for r in rows if r.get('activity_type') in ['running','treadmill_running','trail_running','track_running','indoor_running','virtual_running']])
             if not runs.empty:
                 st.metric('Running distance in displayed history',f"{runs['distance_km'].sum():.2f} km")
+                runs['Week']=pd.to_datetime(runs['activity_date']).dt.to_period('W-SUN').dt.start_time
+                weekly_g=runs.groupby('Week',as_index=False).agg({'distance_km':'sum','training_load':lambda x:x.sum(min_count=1)})
+                st.plotly_chart(px.bar(weekly_g,x='Week',y='distance_km',title='Season weekly running distance',template='plotly_dark'),use_container_width=True)
+                st.plotly_chart(px.bar(weekly_g,x='Week',y='training_load',title='Weekly Garmin load',template='plotly_dark'),use_container_width=True)
+                vo=runs.dropna(subset=['vo2_max']).sort_values('activity_date')
+                if not vo.empty: st.plotly_chart(px.line(vo,x='activity_date',y='vo2_max',markers=True,title='Garmin VO₂ max',template='plotly_dark'),use_container_width=True)
+                zones=[sum(float((r.get('metrics') or {}).get(f'hrTimeInZone_{i}') or 0) for r in rows if r.get('activity_type') in RUN_TYPES)/60 for i in range(1,6)]
+                st.plotly_chart(px.bar(x=[f'Zone {i}' for i in range(1,6)],y=zones,labels={'x':'Heart rate zone','y':'Minutes'},title='Recorded running HR zone time',template='plotly_dark'),use_container_width=True)
                 if runs['training_load'].notna().any():
                     st.plotly_chart(px.bar(runs,x='activity_date',y='training_load',title='Garmin running activity load',template='plotly_dark'),use_container_width=True)
         else: st.info('No saved Garmin activities yet.')
