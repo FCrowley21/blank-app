@@ -102,7 +102,7 @@ if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_vers
 st.markdown('''<style>div[data-testid="stMetric"] {background:#243247;padding:16px;border:1px solid #43536B;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;} [data-testid="stAppViewContainer"] {background:#0B1120;} [data-testid="stSidebar"] {background:#172033;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
 page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker'])
-st.sidebar.caption('Version 2.7.1 · Automatic planner')
+st.sidebar.caption('Version 2.8 · Performance analytics')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -366,6 +366,55 @@ elif page=='Performance':
             if col=='Pace': fig.update_yaxes(autorange='reversed')
             st.plotly_chart(fig,use_container_width=True)
     st.caption('Threshold points represent whole-session average pace, not threshold interval pace. Terrain, recovery intervals and weather can affect comparisons. These charts do not estimate physiological fitness or injury risk.')
+    st.subheader('Garmin fitness trends')
+    st.caption('Running activities from 23 November 2026. Garmin metrics are separate from manually recorded session RPE.')
+    g=pd.DataFrame([r for r in globals().get('records',[]) if r.get('activity_type') in RUN_TYPES])
+    if g.empty:
+        st.info('No Garmin running activities available.')
+    else:
+        g['Day']=pd.to_datetime(g['activity_date']).dt.normalize()
+        for c in ['distance_km','duration_seconds','average_hr','vo2_max','training_load']:
+            g[c]=pd.to_numeric(g[c],errors='coerce')
+        g=g.sort_values('Day')
+        days=pd.date_range(pd.Timestamp(SEASON_START),pd.Timestamp(today),freq='D')
+        daily=g.groupby('Day')['training_load'].sum(min_count=1).reindex(days)
+        active=g.groupby('Day').size().reindex(days,fill_value=0)
+        missing=g.groupby('Day')['training_load'].apply(lambda x:x.isna().any()).reindex(days,fill_value=False)
+        daily=daily.mask(missing).where(active>0,0)
+        loadframe=pd.DataFrame({'Date':days,'7-day load':daily.rolling(7,min_periods=7).sum().values,'28-day load':daily.rolling(28,min_periods=28).sum().values})
+        a,b,c=st.columns(3)
+        for box,label,col in [(a,'7-day Garmin load','7-day load'),(b,'28-day Garmin load','28-day load')]:
+            v=loadframe[col].iloc[-1]; box.metric(label,f'{v:.0f}' if pd.notna(v) else '—')
+        c.metric('Runs in last 7 days',int(active.tail(7).sum()))
+        st.plotly_chart(px.line(loadframe,x='Date',y=['7-day load','28-day load'],title='Rolling Garmin running load',template='plotly_dark',labels={'value':'Garmin load','variable':'Window'}),use_container_width=True)
+        st.caption('Calendar-day sums; days without imported runs count as zero. Missing load on a recorded run invalidates its window. Incomplete import history can underestimate load.')
+        vo=g.dropna(subset=['vo2_max']).groupby('Day')['vo2_max'].mean().sort_index().to_frame('Daily VO₂ max')
+        if not vo.empty:
+            vo['28-day mean']=vo['Daily VO₂ max'].rolling('28D',min_periods=3).mean()
+            st.plotly_chart(px.line(vo.reset_index(),x='Day',y=['Daily VO₂ max','28-day mean'],markers=True,title='VO₂ max progression',template='plotly_dark',labels={'Day':'Date','value':'VO₂ max','variable':'Series'}),use_container_width=True)
+        zonevals=[sum(float((r.get('metrics') or {}).get(f'hrTimeInZone_{i}') or 0) for r in g.to_dict('records')) for i in range(1,6)]
+        if sum(zonevals)>0:
+            z=pd.DataFrame({'Zone':[f'Zone {i}' for i in range(1,6)],'Percent':[100*v/sum(zonevals) for v in zonevals],'Minutes':[v/60 for v in zonevals]})
+            st.plotly_chart(px.bar(z,x='Zone',y='Percent',hover_data={'Minutes':':.1f','Percent':':.1f'},title='Season HR intensity distribution',template='plotly_dark').update_traces(marker_color=['#9CA3AF','#3B82F6','#22C55E','#F59E0B','#EF4444']),use_container_width=True)
+            st.caption('Percent of recorded zone time, not total training time.')
+        st.subheader('Aerobic efficiency & easy-run progression')
+        valid=g[(g['distance_km']>0)&(g['duration_seconds']>0)&(g['average_hr']>0)].copy()
+        valid['Pace']=valid['duration_seconds']/60/valid['distance_km']
+        valid['Efficiency']=valid['distance_km']*1000/(valid['duration_seconds']/60)/valid['average_hr']
+        easy_dates=set(plan.loc[plan['Session'].isin(['Easy','Recovery']),'Date'])
+        unique_dates=set(plan.loc[~plan['Date'].duplicated(keep=False),'Date'])
+        valid['Easy / recovery']=valid['Day'].dt.date.isin(easy_dates & unique_dates)
+        scope=st.radio('Activity selection',['Easy / recovery plan days','All runs'],horizontal=True,key='eff_scope')
+        selected_type=st.selectbox('Running environment',['All','Outdoor','Treadmill'],key='eff_environment')
+        v=valid[valid['Easy / recovery']] if scope.startswith('Easy') else valid
+        if selected_type=='Outdoor': v=v[v['activity_type'].isin(['running','trail_running','track_running'])]
+        elif selected_type=='Treadmill': v=v[v['activity_type']=='treadmill_running']
+        if v.empty: st.info('No matching runs with distance, duration and heart rate.')
+        else:
+            v=v.copy(); v['Pace display']=v['Pace'].map(format_pace)
+            st.plotly_chart(px.scatter(v,x='Day',y='Efficiency',color='activity_type',hover_data=['Pace display','average_hr'],title='Aerobic efficiency (metres/min per bpm)',template='plotly_dark'),use_container_width=True)
+            st.plotly_chart(px.scatter(v,x='average_hr',y='Pace',color='activity_type',hover_data=['activity_date','Pace display'],title='Pace versus average heart rate',template='plotly_dark').update_yaxes(autorange='reversed'),use_container_width=True)
+        st.caption('Higher efficiency can indicate improvement under comparable conditions. Easy classification uses the planned session on an unambiguous date, not verified workout intensity. Terrain, heat, treadmill calibration and fatigue affect comparisons.')
 elif page=='Garmin Connect':
     st.header('Garmin Connect')
     st.caption('Current season: 23 November 2026 onwards. Older stored activities are retained.')
