@@ -91,19 +91,19 @@ def save_dashboard(plan,races,goals):
     if not result.data: raise RuntimeError('Record changed in another session or save not confirmed')
     st.session_state.update(plan=plan,races=races,goals=goals,db_stamp=result.data[0]['updated_at'],rev=st.session_state.rev+1,flash='Saved to Supabase')
 
-if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_version')!=30:
+if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_version')!=32:
     try:
         load_dashboard()
-        st.session_state.schema_version=30
+        st.session_state.schema_version=32
     except Exception:
         st.error('Could not load the database. Saving is disabled to protect existing records.')
         if st.button('Retry connection'): st.rerun()
         st.stop()
 
-st.markdown('''<style>div[data-testid="stMetric"] {background:#243247;padding:16px;border:1px solid #43536B;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;} [data-testid="stAppViewContainer"] {background:#0B1120;} [data-testid="stSidebar"] {background:#172033;}</style>''',unsafe_allow_html=True)
+st.markdown('''<style>div[data-testid="stMetric"] {background:#F3F2EE;padding:16px;border:1px solid #D5D5D5;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;} h1,h2,h3 {color:#123C58 !important;} [data-testid="stAppViewContainer"] {background:#FFFFFF;} [data-testid="stSidebar"] {background:#F3F2EE;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
 page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Race Predictions','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker'])
-st.sidebar.caption('Version 3.1 · Recovery & wellness')
+st.sidebar.caption('Version 3.2 · Shoe tracker')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -210,16 +210,16 @@ if page=='Overview':
     past=chart[chart['Period']<=monday]
     future=chart[chart['Period']>monday]
     fig=go.Figure()
-    for frame,col,name,color in [(past,'Actual km','Actual mileage','#22C55E'),(future,'Planned km','Predicted mileage','#60A5FA')]:
+    for frame,col,name,color in [(past,'Actual km','Actual mileage','#22C55E'),(future,'Planned km','Predicted mileage','#123C58')]:
         fig.add_trace(go.Scatter(x=frame['Period'],y=frame[col],mode='lines+markers',name=name,line=dict(color=color,width=3),marker=dict(size=8),connectgaps=False,hovertemplate='%{x|%d %b %Y}<br>%{y:.2f} km<extra></extra>'))
     actual_points=past.dropna(subset=['Actual km'])
     predicted_points=future.dropna(subset=['Planned km'])
     if not actual_points.empty and not predicted_points.empty:
         last=actual_points.iloc[-1]; first=predicted_points.iloc[0]
-        fig.add_trace(go.Scatter(x=[last['Period'],first['Period']],y=[last['Actual km'],first['Planned km']],mode='lines',line=dict(color='#60A5FA',width=3),showlegend=False,hoverinfo='skip'))
-    fig.update_layout(template='plotly_dark',paper_bgcolor='#172033',plot_bgcolor='#172033',legend_title_text='',yaxis_title='Distance (km)',xaxis_title='Week beginning',legend=dict(orientation='h'),hovermode='x unified')
-    fig.update_xaxes(tickformat='%d %b',gridcolor='#34445A')
-    fig.update_yaxes(rangemode='tozero',gridcolor='#34445A')
+        fig.add_trace(go.Scatter(x=[last['Period'],first['Period']],y=[last['Actual km'],first['Planned km']],mode='lines',line=dict(color='#123C58',width=3),showlegend=False,hoverinfo='skip'))
+    fig.update_layout(template='plotly_white',paper_bgcolor='#F3F2EE',plot_bgcolor='#F3F2EE',legend_title_text='',yaxis_title='Distance (km)',xaxis_title='Week beginning',legend=dict(orientation='h'),hovermode='x unified')
+    fig.update_xaxes(tickformat='%d %b',gridcolor='#DADDE1')
+    fig.update_yaxes(rangemode='tozero',gridcolor='#DADDE1')
     st.plotly_chart(fig,use_container_width=True)
     st.caption('Actual mileage uses Garmin totals on recorded days and saved manual mileage otherwise. Predicted mileage is the saved plan for future weeks only. Missing actual values remain blank.')
     st.subheader('Upcoming races'); countdowns()
@@ -317,10 +317,10 @@ elif page=='Race Predictions':
         d=distances[selected]
         daily={}
         for e in efforts: daily[e['date']]=min(daily.get(e['date'],float('inf')),predict(e,d))
-        fig=go.Figure(go.Scatter(x=list(daily),y=list(daily.values()),mode='lines+markers',name='Race equivalent',customdata=[clock(v) for v in daily.values()],hovertemplate='%{x}: %{customdata}<extra></extra>',line=dict(color='#60A5FA')))
+        fig=go.Figure(go.Scatter(x=list(daily),y=list(daily.values()),mode='lines+markers',name='Race equivalent',customdata=[clock(v) for v in daily.values()],hovertemplate='%{x}: %{customdata}<extra></extra>',line=dict(color='#123C58')))
         lo,hi=min(daily.values()),max(daily.values()); ticks=list(range(max(0,int(lo//30)*30-30),int(hi//30)*30+61,30))
         if len(ticks)>12: ticks=ticks[::math.ceil(len(ticks)/12)]
-        fig.update_layout(template='plotly_dark',title=f'{selected} race-equivalent progression',yaxis=dict(tickvals=ticks,ticktext=[clock(v) for v in ticks],autorange='reversed'),xaxis=dict(type='date'))
+        fig.update_layout(template='plotly_white',title=f'{selected} race-equivalent progression',yaxis=dict(tickvals=ticks,ticktext=[clock(v) for v in ticks],autorange='reversed'),xaxis=dict(type='date'))
         st.plotly_chart(fig,use_container_width=True)
         st.caption('Best equivalent per recorded day. Lower times are better. No values are invented between efforts.')
         v=latest['km']*1000/(latest['seconds']/60); t=latest['seconds']/60
@@ -387,10 +387,10 @@ elif page=='Performance':
         monthly.loc[monthly['Date']>today,'Actual km']=float('nan')
         chart=monthly.groupby('Period')[['Planned km','Actual km']].sum(min_count=1).reset_index()
     for col in ['Planned km','Actual km']: chart[col]=chart[col].astype(float)
-    fig=px.bar(chart,x='Period',y=['Planned km','Actual km'],barmode='group',template='plotly_dark',color_discrete_sequence=['#3B82F6','#22C55E'],labels={'value':'Distance (km)','variable':'Mileage'})
+    fig=px.bar(chart,x='Period',y=['Planned km','Actual km'],barmode='group',template='plotly_white',color_discrete_sequence=['#3B82F6','#22C55E'],labels={'value':'Distance (km)','variable':'Mileage'})
     if period=='Weekly':
-        fig.add_scatter(x=rolling.index,y=rolling,mode='lines+markers',name='4-week average',line=dict(color='#FBBF24'),connectgaps=False)
-    fig.update_layout(paper_bgcolor='#0E1117',plot_bgcolor='#0E1117',legend_title_text='')
+        fig.add_scatter(x=rolling.index,y=rolling,mode='lines+markers',name='4-week average',line=dict(color='#D97706'),connectgaps=False)
+    fig.update_layout(paper_bgcolor='#FFFFFF',plot_bgcolor='#FFFFFF',legend_title_text='')
     st.plotly_chart(fig,use_container_width=True)
     st.subheader('Training distribution & consistency')
     window=st.radio('Analysis window',['Last 28 days','This week','All logged history'],horizontal=True)
@@ -408,8 +408,8 @@ elif page=='Performance':
     dist=positive.groupby('Session')['Actual km'].sum().reset_index()
     if dist.empty: st.info('Log actual running mileage in Training Planner to populate this chart.')
     else:
-        fig=px.pie(dist,names='Session',values='Actual km',hole=.5,template='plotly_dark')
-        fig.update_layout(paper_bgcolor='#0E1117')
+        fig=px.pie(dist,names='Session',values='Actual km',hole=.5,template='plotly_white')
+        fig.update_layout(paper_bgcolor='#FFFFFF')
         st.plotly_chart(fig,use_container_width=True)
     st.caption('Distribution is based on logged running distance, not measured physiological intensity. Cycling, swimming, strength and rest are excluded. Log coverage measures recorded running entries, not adherence.')
     st.subheader('Weekly mileage history')
@@ -434,7 +434,7 @@ elif page=='Performance':
     totals['4-week load average']=totals['Load'].where(totals.index<monday).rolling(4,min_periods=4).mean()
     for col,title in [('Duration min','Weekly training duration'),('Load','Weekly training load')]:
         if totals[col].notna().any():
-            fig=px.bar(totals.reset_index().rename(columns={'index':'Week'}),x='Week',y=col,title=title,template='plotly_dark')
+            fig=px.bar(totals.reset_index().rename(columns={'index':'Week'}),x='Week',y=col,title=title,template='plotly_white')
             if col=='Load': fig.add_scatter(x=totals.index,y=totals['4-week load average'],name='4-week average',mode='lines+markers',connectgaps=False)
             st.plotly_chart(fig,use_container_width=True)
         else: st.info(f'{title}: enter session metrics in Training Planner.')
@@ -446,7 +446,7 @@ elif page=='Performance':
         if data.empty: st.info(f'{title}: no matching data yet.')
         else:
             data['Pace display']=data['Pace'].map(format_pace)
-            fig=px.line(data.sort_values('Date'),x='Date',y=col,color='Session',markers=True,hover_data=['Pace display','Actual km','Duration min'],title=title,template='plotly_dark')
+            fig=px.line(data.sort_values('Date'),x='Date',y=col,color='Session',markers=True,hover_data=['Pace display','Actual km','Duration min'],title=title,template='plotly_white')
             if col=='Pace': fig.update_yaxes(autorange='reversed')
             st.plotly_chart(fig,use_container_width=True)
     st.caption('Threshold points represent whole-session average pace, not threshold interval pace. Terrain, recovery intervals and weather can affect comparisons. These charts do not estimate physiological fitness or injury risk.')
@@ -470,16 +470,16 @@ elif page=='Performance':
         for box,label,col in [(a,'7-day Garmin load','7-day load'),(b,'28-day Garmin load','28-day load')]:
             v=loadframe[col].iloc[-1]; box.metric(label,f'{v:.0f}' if pd.notna(v) else '—')
         c.metric('Runs in last 7 days',int(active.tail(7).sum()))
-        st.plotly_chart(px.line(loadframe,x='Date',y=['7-day load','28-day load'],markers=True,title='Rolling Garmin running load',template='plotly_dark',labels={'value':'Garmin load','variable':'Window'}),use_container_width=True)
+        st.plotly_chart(px.line(loadframe,x='Date',y=['7-day load','28-day load'],markers=True,title='Rolling Garmin running load',template='plotly_white',labels={'value':'Garmin load','variable':'Window'}),use_container_width=True)
         st.caption('Calendar-day sums; days without imported runs count as zero. Missing load on a recorded run invalidates its window. Incomplete import history can underestimate load.')
         vo=g.dropna(subset=['vo2_max']).groupby('Day')['vo2_max'].mean().sort_index().to_frame('Daily VO₂ max')
         if not vo.empty:
             vo['28-day mean']=vo['Daily VO₂ max'].rolling('28D',min_periods=3).mean()
-            st.plotly_chart(px.line(vo.reset_index(),x='Day',y=['Daily VO₂ max','28-day mean'],markers=True,title='VO₂ max progression',template='plotly_dark',labels={'Day':'Date','value':'VO₂ max','variable':'Series'}),use_container_width=True)
+            st.plotly_chart(px.line(vo.reset_index(),x='Day',y=['Daily VO₂ max','28-day mean'],markers=True,title='VO₂ max progression',template='plotly_white',labels={'Day':'Date','value':'VO₂ max','variable':'Series'}),use_container_width=True)
         zonevals=[sum(float((r.get('metrics') or {}).get(f'hrTimeInZone_{i}') or 0) for r in g.to_dict('records')) for i in range(1,6)]
         if sum(zonevals)>0:
             z=pd.DataFrame({'Zone':[f'Zone {i}' for i in range(1,6)],'Percent':[100*v/sum(zonevals) for v in zonevals],'Minutes':[v/60 for v in zonevals]})
-            st.plotly_chart(px.bar(z,x='Zone',y='Percent',hover_data={'Minutes':':.1f','Percent':':.1f'},title='Season HR intensity distribution',template='plotly_dark').update_traces(marker_color=['#9CA3AF','#3B82F6','#22C55E','#F59E0B','#EF4444']),use_container_width=True)
+            st.plotly_chart(px.bar(z,x='Zone',y='Percent',hover_data={'Minutes':':.1f','Percent':':.1f'},title='Season HR intensity distribution',template='plotly_white').update_traces(marker_color=['#9CA3AF','#3B82F6','#22C55E','#F59E0B','#EF4444']),use_container_width=True)
             st.caption('Percent of recorded zone time, not total training time.')
         st.subheader('Aerobic efficiency & easy-run progression')
         valid=g[(g['distance_km']>0)&(g['duration_seconds']>0)&(g['average_hr']>0)].copy()
@@ -496,8 +496,8 @@ elif page=='Performance':
         if v.empty: st.info('No matching runs with distance, duration and heart rate.')
         else:
             v=v.copy(); v['Pace display']=v['Pace'].map(format_pace)
-            st.plotly_chart(px.line(v.sort_values('Day'),x='Day',y='Efficiency',color='activity_type',markers=True,hover_data=['Pace display','average_hr'],title='Aerobic efficiency (metres/min per bpm)',template='plotly_dark'),use_container_width=True)
-            st.plotly_chart(px.scatter(v,x='average_hr',y='Pace',color='activity_type',hover_data=['activity_date','Pace display'],title='Pace versus average heart rate',template='plotly_dark').update_yaxes(autorange='reversed'),use_container_width=True)
+            st.plotly_chart(px.line(v.sort_values('Day'),x='Day',y='Efficiency',color='activity_type',markers=True,hover_data=['Pace display','average_hr'],title='Aerobic efficiency (metres/min per bpm)',template='plotly_white'),use_container_width=True)
+            st.plotly_chart(px.scatter(v,x='average_hr',y='Pace',color='activity_type',hover_data=['activity_date','Pace display'],title='Pace versus average heart rate',template='plotly_white').update_yaxes(autorange='reversed'),use_container_width=True)
         st.caption('Higher efficiency can indicate improvement under comparable conditions. Easy classification uses the planned session on an unambiguous date, not verified workout intensity. Terrain, heat, treadmill calibration and fatigue affect comparisons.')
 elif page=='Garmin Connect':
     st.header('Garmin Connect')
@@ -559,15 +559,15 @@ elif page=='Garmin Connect':
                 st.metric('Running distance in displayed history',f"{runs['distance_km'].sum():.2f} km")
                 runs['Week']=pd.to_datetime(runs['activity_date']).dt.to_period('W-SUN').dt.start_time
                 weekly_g=runs.groupby('Week',as_index=False).agg({'distance_km':'sum','training_load':lambda x:x.sum(min_count=1)})
-                st.plotly_chart(px.bar(weekly_g,x='Week',y='distance_km',title='Season weekly running distance',template='plotly_dark'),use_container_width=True)
-                st.plotly_chart(px.bar(weekly_g,x='Week',y='training_load',title='Weekly Garmin load',template='plotly_dark'),use_container_width=True)
+                st.plotly_chart(px.bar(weekly_g,x='Week',y='distance_km',title='Season weekly running distance',template='plotly_white'),use_container_width=True)
+                st.plotly_chart(px.bar(weekly_g,x='Week',y='training_load',title='Weekly Garmin load',template='plotly_white'),use_container_width=True)
                 vo=runs.dropna(subset=['vo2_max']).groupby('activity_date',as_index=False)['vo2_max'].mean().sort_values('activity_date')
                 vo['activity_date']=pd.to_datetime(vo['activity_date']).dt.strftime('%d %b %Y')
-                if not vo.empty: st.plotly_chart(px.line(vo,x='activity_date',y='vo2_max',markers=True,title='Garmin VO₂ max (daily average)',template='plotly_dark',labels={'activity_date':'Date','vo2_max':'VO₂ max'},category_orders={'activity_date':vo['activity_date'].tolist()}),use_container_width=True)
+                if not vo.empty: st.plotly_chart(px.line(vo,x='activity_date',y='vo2_max',markers=True,title='Garmin VO₂ max (daily average)',template='plotly_white',labels={'activity_date':'Date','vo2_max':'VO₂ max'},category_orders={'activity_date':vo['activity_date'].tolist()}),use_container_width=True)
                 zones=[sum(float((r.get('metrics') or {}).get(f'hrTimeInZone_{i}') or 0) for r in rows if r.get('activity_type') in RUN_TYPES)/60 for i in range(1,6)]
-                st.plotly_chart(px.bar(x=[f'Zone {i}' for i in range(1,6)],y=zones,labels={'x':'Heart rate zone','y':'Minutes'},title='Recorded running HR zone time',template='plotly_dark').update_traces(marker_color=['#9CA3AF','#3B82F6','#22C55E','#F59E0B','#EF4444']),use_container_width=True)
+                st.plotly_chart(px.bar(x=[f'Zone {i}' for i in range(1,6)],y=zones,labels={'x':'Heart rate zone','y':'Minutes'},title='Recorded running HR zone time',template='plotly_white').update_traces(marker_color=['#9CA3AF','#3B82F6','#22C55E','#F59E0B','#EF4444']),use_container_width=True)
                 if runs['training_load'].notna().any():
-                    st.plotly_chart(px.bar(runs,x='activity_date',y='training_load',title='Garmin running activity load',template='plotly_dark'),use_container_width=True)
+                    st.plotly_chart(px.bar(runs,x='activity_date',y='training_load',title='Garmin running activity load',template='plotly_white'),use_container_width=True)
         else: st.info('No saved Garmin activities yet.')
     except Exception as e: st.error(f'Could not load Garmin history: {type(e).__name__}')
 elif page=='Personal Bests':
@@ -607,9 +607,9 @@ elif page=='Personal Bests':
     for e in sorted(efforts,key=lambda e:e['date']):
         if abs(e['km']-distances[selected])<0.0005: daily[e['date']]=min(daily.get(e['date'],float('inf')),e['seconds'])
     if daily:
-        fig=go.Figure(go.Scatter(x=list(daily),y=list(daily.values()),mode='lines+markers',customdata=[clock(v) for v in daily.values()],hovertemplate='%{x}: %{customdata}<extra></extra>',line=dict(color='#60A5FA')))
+        fig=go.Figure(go.Scatter(x=list(daily),y=list(daily.values()),mode='lines+markers',customdata=[clock(v) for v in daily.values()],hovertemplate='%{x}: %{customdata}<extra></extra>',line=dict(color='#123C58')))
         ticks=sorted(set(round(v) for v in daily.values()))
-        fig.update_layout(template='plotly_dark',title=f'{selected} confirmed results',xaxis=dict(type='date'),yaxis=dict(autorange='reversed',tickvals=ticks,ticktext=[clock(v) for v in ticks]))
+        fig.update_layout(template='plotly_white',title=f'{selected} confirmed results',xaxis=dict(type='date'),yaxis=dict(autorange='reversed',tickvals=ticks,ticktext=[clock(v) for v in ticks]))
         st.plotly_chart(fig,use_container_width=True)
     else: st.info('No dated results for this distance yet.')
 elif page=='Calculators':
@@ -708,7 +708,7 @@ elif page=='Recovery':
         cols=st.columns(4)
         for i,(label,c,unit) in enumerate([('Screened resting HR','Screened resting HR',' bpm'),('Overnight HRV','HRV',' ms'),('Sleep duration','Sleep hours',' h'),('Body Battery · maximum','body_battery_max','/100'),('Average stress','average_stress','/100'),('Fitness age','fitness_age',' years'),('Sleep requirement*','Sleep need hours',' h'),('Steps','steps','')]):
             v=view[c].dropna(); box=cols[i%4]
-            box.metric(label,f'{v.iloc[-1]:.1f}{unit}' if not v.empty else '—')
+            box.metric(label,f'{v.iloc[-1]:,.{1 if c in ["fitness_age","Sleep hours","Sleep need hours"] else 0}f}{unit}' if not v.empty else '—')
             box.caption(f'{v.index[-1]:%d %b %Y}' if not v.empty else 'No measurement in window')
         st.caption('*Sleep requirement assumes Garmin sleepNeed.actual is in minutes; HRV mapping and sleep requirement units are not yet independently verified.')
         def recovery_chart(title,series,unit,key):
@@ -719,27 +719,27 @@ elif page=='Recovery':
             fig=go.Figure()
             for c,label,color in series:
                 fig.add_trace(go.Scatter(x=view.index,y=view[c],name=label,mode='lines+markers',connectgaps=False,line=dict(color=color,width=2),marker=dict(size=6)))
-            fig.update_layout(template='plotly_dark',paper_bgcolor='#172033',plot_bgcolor='#172033',yaxis_title=unit,legend=dict(orientation='h'),hovermode='x unified')
-            fig.update_xaxes(tickformat='%d %b',gridcolor='#34445A'); fig.update_yaxes(gridcolor='#34445A')
+            fig.update_layout(template='plotly_white',paper_bgcolor='#F3F2EE',plot_bgcolor='#F3F2EE',yaxis_title=unit,legend=dict(orientation='h'),hovermode='x unified')
+            fig.update_xaxes(tickformat='%d %b',gridcolor='#DADDE1'); fig.update_yaxes(gridcolor='#DADDE1')
             st.plotly_chart(fig,use_container_width=True,key=key)
-        recovery_chart('Resting heart rate',[('Screened resting HR','Screened RHR','#60A5FA'),('RHR 7-day mean','7-day mean','#FBBF24')],'bpm','rec_rhr')
+        recovery_chart('Resting heart rate',[('Screened resting HR','Screened RHR','#123C58'),('RHR 7-day mean','7-day mean','#D97706')],'bpm','rec_rhr')
         st.caption('Screen excludes RHR above 100 bpm, outside 20–250 bpm, outside reported daily min/max, or paired with inverted min/max. These conservative heuristics may exclude genuine readings from different measurement windows. Rolling mean requires 4 of 7 days; remaining readings are not necessarily reliable.')
-        recovery_chart('Heart rate variability',[('HRV','Overnight HRV','#22C55E'),('HRV 28-day mean','28-day mean','#FBBF24')],'ms','rec_hrv')
+        recovery_chart('Heart rate variability',[('HRV','Overnight HRV','#22C55E'),('HRV 28-day mean','28-day mean','#D97706')],'ms','rec_hrv')
         st.caption('HRV baseline requires at least 14 measurements in 28 calendar days.')
-        recovery_chart('Sleep duration & requirement',[('Sleep hours','Recorded sleep','#60A5FA'),('Sleep need hours','Sleep requirement (provisional units)','#FBBF24')],'Hours','rec_sleep')
+        recovery_chart('Sleep duration & requirement',[('Sleep hours','Recorded sleep','#123C58'),('Sleep need hours','Sleep requirement (provisional units)','#D97706')],'Hours','rec_sleep')
         st.subheader('Sleep stages')
-        stages=[('deep_sleep_seconds','Deep','#6366F1'),('light_sleep_seconds','Light','#60A5FA'),('rem_sleep_seconds','REM','#A78BFA'),('awake_seconds','Awake','#F59E0B')]
+        stages=[('deep_sleep_seconds','Deep','#6366F1'),('light_sleep_seconds','Light','#123C58'),('rem_sleep_seconds','REM','#A78BFA'),('awake_seconds','Awake','#F59E0B')]
         if any(view[c].notna().any() for c,_,_ in stages):
             fig=go.Figure()
             for c,label,color in stages:
                 fig.add_bar(x=view.index,y=view[c].where(view[c].between(0,86400))/3600,name=label,marker_color=color)
-            fig.update_layout(barmode='stack',template='plotly_dark',yaxis_title='Hours',paper_bgcolor='#172033',plot_bgcolor='#172033')
+            fig.update_layout(barmode='stack',template='plotly_white',yaxis_title='Hours',paper_bgcolor='#F3F2EE',plot_bgcolor='#F3F2EE')
             st.plotly_chart(fig,use_container_width=True,key='rec_stages')
         else: st.info('No sleep stages recorded.')
-        recovery_chart('Body Battery',[('body_battery_max','Daily maximum','#22C55E'),('body_battery_min','Daily minimum','#EF4444'),('body_battery_latest','Last reading','#60A5FA')],'Score / 100','rec_battery')
+        recovery_chart('Body Battery',[('body_battery_max','Daily maximum','#22C55E'),('body_battery_min','Daily minimum','#EF4444'),('body_battery_latest','Last reading','#123C58')],'Score / 100','rec_battery')
         recovery_chart('Body Battery recharge & drain',[('body_battery_charged','Charged','#22C55E'),('body_battery_drained','Drained','#EF4444')],'Garmin units','rec_charge')
-        recovery_chart('Daily stress',[('average_stress','Average stress','#F59E0B'),('Stress 7-day mean','7-day mean','#60A5FA')],'Score / 100','rec_stress')
-        recovery_chart('Fitness age',[('fitness_age','Garmin fitness age','#60A5FA')],'Years','rec_age')
+        recovery_chart('Daily stress',[('average_stress','Average stress','#F59E0B'),('Stress 7-day mean','7-day mean','#123C58')],'Score / 100','rec_stress')
+        recovery_chart('Fitness age',[('fitness_age','Garmin fitness age','#123C58')],'Years','rec_age')
         st.caption('Fitness age is imported for the most recent completed day only; historical values accumulate with future syncs.')
         activities=pd.DataFrame([r for r in globals().get('records',[]) if r.get('activity_type') in RUN_TYPES])
         h['Running load']=float('nan')
@@ -760,5 +760,104 @@ elif page=='Recovery':
         with st.expander('Daily health records (raw Garmin values)'):
             raw=pd.DataFrame(health).sort_values('calendar_date',ascending=False)
             st.dataframe(raw.drop(columns=['metrics'],errors='ignore'),hide_index=True,use_container_width=True)
+elif page=='Shoe Tracker':
+    import uuid
+    import math
+    st.header('Shoe tracker')
+    baseline='2026-12-09'
+    defaults=[
+        dict(id='vomero',name='Nike Vomero Plus',role='Easy & recovery',baseline=94.6,price=145.,target=800.,retired=False),
+        dict(id='vaporfly',name='Nike Vaporfly 4',role='Racing',baseline=10.,price=180.,target=300.,retired=False),
+        dict(id='evosl',name='Adidas Adizero EVO SL',role='Threshold & easy',baseline=8.,price=100.,target=600.,retired=False)]
+    shoes=goals.get('shoes',defaults)
+    assignments=goals.get('shoe_assignments',{})
+    by_id={s['id']:s for s in shoes}
+    st.caption('Starting mileage includes all runs through 9 December 2026. Only confirmed Garmin assignments from 10 December onwards add mileage.')
+    try:
+        db=get_database(); runs=[]; offset=0
+        while True:
+            batch=db.table('garmin_activities').select('activity_id,activity_date,activity_name,activity_type,distance_km').gt('activity_date',baseline).lte('activity_date',datetime.now(ZoneInfo('Europe/Dublin')).date().isoformat()).order('activity_id').range(offset,offset+499).execute().data or []
+            runs.extend(r for r in batch if r.get('activity_type') in RUN_TYPES and (r.get('distance_km') or 0)>0)
+            if len(batch)<500: break
+            offset+=500
+    except Exception:
+        st.error('Garmin history unavailable; mileage cannot be calculated reliably.'); st.stop()
+    runs.sort(key=lambda r:(r['activity_date'],r['activity_id']))
+    totals={s['id']:float(s['baseline']) for s in shoes}
+    for r in runs:
+        sid=assignments.get(str(r['activity_id']))
+        if sid in totals: totals[sid]+=float(r['distance_km'])
+    cols=st.columns(3)
+    for i,s in enumerate(shoes):
+        with cols[i%3]:
+            with st.container(border=True):
+                st.subheader(s['name']); st.caption(s['role']+(' · Retired' if s['retired'] else ''))
+                km=totals[s['id']]; target=s['target']
+                st.metric('Total mileage',f'{km:.1f} km')
+                st.progress(min(1.,km/target),text=f'{100*km/target:.1f}% of {target:g} km target')
+                st.metric('Remaining',f'{max(0,target-km):.1f} km')
+                st.caption(f"Purchase €{s['price']:.2f} · Cost/km "+(f"€{s['price']/km:.2f}" if km else '—'))
+                recent=sum(r['distance_km'] for r in runs if assignments.get(str(r['activity_id']))==s['id'] and date.fromisoformat(r['activity_date'])>=datetime.now(ZoneInfo('Europe/Dublin')).date()-timedelta(days=27))
+                if recent>0 and (datetime.now(ZoneInfo('Europe/Dublin')).date()-date.fromisoformat(baseline)).days>=28 and not s['retired']:
+                    days=max(0,target-km)*28/recent
+                    st.caption(f'Estimated replacement in {days:.0f} days at last 28-day usage')
+    st.subheader('Assign Garmin runs')
+    active=[s['id'] for s in shoes if not s['retired']]
+    options=['']+list(by_id)
+    def suggestion(r):
+        rows=plan[plan['Date']==date.fromisoformat(r['activity_date'])]
+        if len(rows)!=1: return ''
+        kind=rows.iloc[0]['Session']
+        sid={'Easy':'vomero','Recovery':'vomero','Long run':'vomero','Threshold':'evosl','Intervals':'evosl','Hill sprints':'evosl','Strides':'evosl','Race':'vaporfly'}.get(kind,'')
+        return sid if sid in active else ''
+    pending=[r for r in runs if assignments.get(str(r['activity_id'])) not in by_id]
+    st.caption(f'{len(pending)} unassigned runs · {sum(r["distance_km"] for r in pending):.2f} km. Suggestions are based on the planner, not verified shoe usage.')
+    scope=st.radio('Show activities',['Unassigned','All'],horizontal=True,key='shoe_scope')
+    visible=list(reversed(pending if scope=='Unassigned' else runs))
+    if visible:
+        page_num=st.number_input('Activity page',1,max(1,(len(visible)+29)//30),1,key='shoe_activity_page_'+scope)
+        with st.form('shoe_assignments_'+str(st.session_state.rev)+'_'+scope+'_'+str(page_num)):
+            edits={}
+            for r in visible[(page_num-1)*30:page_num*30]:
+                rid=str(r['activity_id']); saved=assignments.get(rid,''); suggested=suggestion(r)
+                initial=saved if saved in by_id else suggested
+                edits[rid]=st.selectbox(f"{r['activity_date']} · {r['activity_name']} · {r['distance_km']:.2f} km",options,index=options.index(initial),format_func=lambda x:by_id[x]['name']+(' (retired)' if by_id[x]['retired'] else '') if x else 'Unassigned',key='shoe_'+rid+'_'+str(st.session_state.rev))
+                if not saved and suggested: st.caption('Suggested — not counted until saved')
+            submit=st.form_submit_button('Confirm displayed assignments',type='primary')
+        if submit:
+            new={**assignments,**edits}
+            try: save_dashboard(plan,races,{**goals,'shoes':shoes,'shoe_assignments':new})
+            except Exception: st.error('Save not confirmed. Reload database and retry.')
+            else: st.rerun()
+    else: st.info('No matching activities.')
+    st.subheader('Cumulative shoe mileage')
+    fig=go.Figure()
+    for s in shoes:
+        sid=s['id']; daily={baseline:float(s['baseline'])}
+        for r in runs:
+            if assignments.get(str(r['activity_id']))==sid: daily[r['activity_date']]=daily.get(r['activity_date'],0)+r['distance_km']
+        days=sorted(daily); cumulative=pd.Series([daily[d] for d in days]).cumsum()
+        fig.add_scatter(x=days,y=cumulative,mode='lines+markers',name=s['name'])
+    fig.update_layout(template='plotly_white',yaxis_title='Mileage (km)',xaxis_title='Date')
+    st.plotly_chart(fig,use_container_width=True)
+    st.plotly_chart(px.pie(names=[s['name'] for s in shoes],values=[totals[s['id']] for s in shoes],hole=.5,title='Lifetime shoe mileage distribution',template='plotly_white'),use_container_width=True)
+    st.subheader('Manage shoes')
+    selected=st.selectbox('Shoe profile',['new']+list(by_id),format_func=lambda x:'Add new shoe' if x=='new' else by_id[x]['name'])
+    old=by_id.get(selected,dict(name='',role='',baseline=0.,price=0.,target=600.,retired=False))
+    with st.form('shoe_profile_'+selected):
+        name=st.text_input('Name',old['name']); role=st.text_input('Typical use',old['role'])
+        start=st.number_input('Baseline mileage (through 9 Dec 2026)',min_value=0.,value=float(old['baseline']))
+        price=st.number_input('Purchase price (€)',min_value=0.,value=float(old['price']))
+        target=st.number_input('Replacement target (km)',min_value=1.,value=float(old['target']))
+        retired=st.checkbox('Retired',value=old['retired'])
+        submit=st.form_submit_button('Save shoe profile')
+    if submit:
+        if not name.strip() or not all(math.isfinite(v) for v in [start,price,target]): st.error('Enter a valid shoe name and values.')
+        else:
+            entry=dict(id=uuid.uuid4().hex if selected=='new' else selected,name=name.strip(),role=role,baseline=start,price=price,target=target,retired=retired)
+            updated=[entry if s['id']==selected else s for s in shoes] if selected!='new' else shoes+[entry]
+            try: save_dashboard(plan,races,{**goals,'shoes':updated,'shoe_assignments':assignments})
+            except Exception: st.error('Save not confirmed. Reload database and retry.')
+            else: st.rerun()
 else:
     st.header(page); st.info('Coming in a future update.')
