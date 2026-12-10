@@ -102,16 +102,17 @@ if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_vers
 
 st.markdown('''<style>div[data-testid="stMetric"] {background:#F3F2EE;padding:16px;border:1px solid #D5D5D5;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;} h1,h2,h3 {color:#123C58 !important;} [data-testid="stAppViewContainer"] {background:#FFFFFF;} [data-testid="stSidebar"] {background:#F3F2EE;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
-page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Race Predictions','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker'])
-st.sidebar.caption('Version 3.2 · Shoe tracker')
+page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Race Predictions','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker','Advanced Analytics'])
+st.sidebar.caption('Version 3.4 · Overview redesign')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
 if st.sidebar.button('Reload from database'):
     st.session_state.cloud_loaded=False
     st.rerun()
-st.title('Running Performance Lab')
-st.caption('2027 Training & Racing Season')
+if page!='Overview':
+    st.title('Running Performance Lab')
+    st.caption('2027 Training & Racing Season')
 if st.session_state.get('flash'): st.success(st.session_state.pop('flash'))
 plan=st.session_state.plan; races=st.session_state.races; goals=st.session_state.goals
 
@@ -185,44 +186,114 @@ except Exception as e:
     st.sidebar.warning(f'Automatic planner fill unavailable: {type(e).__name__}. Manual fill remains available.')
 
 if page=='Overview':
+    import html
+    today=datetime.now(ZoneInfo('Europe/Dublin')).date()
+    monday=pd.Timestamp(today-timedelta(days=today.weekday()))
+    runs=sorted([r for r in globals().get('records',[]) if r.get('activity_type') in RUN_TYPES],key=lambda r:(r['activity_date'],r['activity_id']),reverse=True)
     overview_plan=plan.copy()
-    try:
-        daily={}
-        for r in records:
-            if r.get('activity_type') in RUN_TYPES and r.get('distance_km') is not None:
-                day=date.fromisoformat(r['activity_date']); daily[day]=daily.get(day,0)+float(r['distance_km'])
-        # Garmin is authoritative for overview totals on recorded days, avoiding double counting.
-        overview_plan.loc[overview_plan['Date'].isin(daily),'Actual km']=float('nan')
-        extra=pd.DataFrame([{'Date':day,'Actual km':km,'Planned km':float('nan')} for day,km in daily.items()])
-        if not extra.empty: overview_plan=pd.concat([overview_plan,extra],ignore_index=True)
-    except Exception:
-        st.caption('Garmin mileage unavailable; showing saved planner mileage.')
+    daily={}
+    for r in runs:
+        if r.get('distance_km') is not None:
+            day=date.fromisoformat(r['activity_date']); daily[day]=daily.get(day,0)+float(r['distance_km'])
+    overview_plan.loc[overview_plan['Date'].isin(daily),'Actual km']=float('nan')
+    if daily:
+        overview_plan=pd.concat([overview_plan,pd.DataFrame([{'Date':day,'Actual km':km,'Planned km':float('nan')} for day,km in daily.items()])],ignore_index=True)
     overview_plan=overview_plan[overview_plan['Date']>=SEASON_START].copy()
+    overview_plan.loc[overview_plan['Date']>today,'Actual km']=float('nan')
     overview_plan['Week']=pd.to_datetime(overview_plan['Date']).dt.to_period('W-SUN').dt.start_time
-    w=overview_plan.groupby('Week')[['Planned km','Actual km']].sum(min_count=1).reset_index(); monday=pd.Timestamp(datetime.now(ZoneInfo("Europe/Dublin")).date()-timedelta(days=datetime.now(ZoneInfo("Europe/Dublin")).date().weekday())); current=w[w['Week']==monday]
-    planned=current['Planned km'].iloc[0] if not current.empty else 0
+    w=overview_plan.groupby('Week')[['Planned km','Actual km']].sum(min_count=1).reset_index()
+    current=w[w['Week']==monday]
+    planned=current['Planned km'].iloc[0] if not current.empty else None
     actual=current['Actual km'].iloc[0] if not current.empty else None
-    a,b,c,d=st.columns(4)
-    a.metric('This week · planned',f'{planned:g} km' if pd.notna(planned) else '—'); b.metric('This week · logged',f'{actual:.2f} km' if pd.notna(actual) else '—')
-    c.metric('Threshold estimate',goals['threshold']+'/km'); d.metric('Historical 5K PB',goals['pb'])
-    st.subheader('Weekly mileage')
-    chart=w.rename(columns={'Week':'Period'}).sort_values('Period')
-    past=chart[chart['Period']<=monday]
-    future=chart[chart['Period']>monday]
-    fig=go.Figure()
-    for frame,col,name,color in [(past,'Actual km','Actual mileage','#22C55E'),(future,'Planned km','Predicted mileage','#123C58')]:
-        fig.add_trace(go.Scatter(x=frame['Period'],y=frame[col],mode='lines+markers',name=name,line=dict(color=color,width=3),marker=dict(size=8),connectgaps=False,hovertemplate='%{x|%d %b %Y}<br>%{y:.2f} km<extra></extra>'))
-    actual_points=past.dropna(subset=['Actual km'])
-    predicted_points=future.dropna(subset=['Planned km'])
-    if not actual_points.empty and not predicted_points.empty:
-        last=actual_points.iloc[-1]; first=predicted_points.iloc[0]
-        fig.add_trace(go.Scatter(x=[last['Period'],first['Period']],y=[last['Actual km'],first['Planned km']],mode='lines',line=dict(color='#123C58',width=3),showlegend=False,hoverinfo='skip'))
-    fig.update_layout(template='plotly_white',paper_bgcolor='#F3F2EE',plot_bgcolor='#F3F2EE',legend_title_text='',yaxis_title='Distance (km)',xaxis_title='Week beginning',legend=dict(orientation='h'),hovermode='x unified')
-    fig.update_xaxes(tickformat='%d %b',gridcolor='#DADDE1')
-    fig.update_yaxes(rangemode='tozero',gridcolor='#DADDE1')
-    st.plotly_chart(fig,use_container_width=True)
-    st.caption('Actual mileage uses Garmin totals on recorded days and saved manual mileage otherwise. Predicted mileage is the saved plan for future weeks only. Missing actual values remain blank.')
-    st.subheader('Upcoming races'); countdowns()
+    def esc(v): return html.escape(str(v))
+    def fmt(v,suffix='',digits=1): return f'{v:.{digits}f}{suffix}' if pd.notna(v) else '—'
+    def tile(label,value,detail):
+        st.markdown(f'<div style="background:#F3F2EE;border:1px solid #E5E5E0;border-radius:14px;padding:18px;min-height:120px"><div style="color:#627181;font-size:13px;font-weight:600">{esc(label)}</div><div style="color:#123C58;font-size:30px;font-weight:750;margin:7px 0">{esc(value)}</div><div style="color:#627181;font-size:12px">{esc(detail)}</div></div>',unsafe_allow_html=True)
+    st.markdown('<div style="color:#E87524;font-weight:700;letter-spacing:2px;font-size:12px">SEASON COMMAND CENTRE</div>',unsafe_allow_html=True)
+    st.header('Training overview')
+    st.caption(f'{today:%A, %d %B %Y} · Week beginning {monday:%d %B}')
+    vo=next((r for r in runs if r.get('vo2_max') is not None),None)
+    cols=st.columns(4)
+    for col,items in zip(cols,[('Weekly mileage',fmt(actual,' km'),f'{fmt(planned," km")} planned'),('VO₂ max',fmt(vo['vo2_max'],digits=0) if vo else '—',f"Garmin · {vo['activity_date']}" if vo else 'No measurement'),('Threshold pace',goals['threshold']+'/km','Manual estimate'),('Lifetime 5K PB',goals['pb'],'Historical personal best')]):
+        with col: tile(*items)
+    with st.container(border=True):
+        st.markdown('**Weekly mileage target**')
+        if pd.notna(actual) and pd.notna(planned) and planned>0:
+            st.progress(min(1.,max(0.,actual/planned)),text=f'{100*actual/planned:.0f}% complete · {max(0,planned-actual):.1f} km remaining')
+        else: st.caption('Awaiting logged mileage or a weekly target.')
+    left,right=st.columns([2,1])
+    with left:
+        with st.container(border=True):
+            st.subheader('Mileage progression')
+            period=st.radio('Mileage period',['Weekly','Monthly'],horizontal=True,label_visibility='collapsed')
+            chart=w.rename(columns={'Week':'Period'}).sort_values('Period')
+            cutoff=monday
+            if period=='Monthly':
+                monthly=overview_plan.copy(); monthly['Period']=pd.to_datetime(monthly['Date']).dt.to_period('M').dt.start_time
+                chart=monthly.groupby('Period')[['Planned km','Actual km']].sum(min_count=1).reset_index(); cutoff=pd.Timestamp(today).to_period('M').start_time
+            past=chart[chart['Period']<=cutoff]; future=chart[chart['Period']>cutoff]
+            fig=go.Figure()
+            for frame,col,name,color in [(past,'Actual km','Actual','#22A66D'),(future,'Planned km','Planned','#123C58')]:
+                fig.add_scatter(x=frame['Period'],y=frame[col],mode='lines+markers',name=name,line=dict(color=color,width=3),marker=dict(size=7),connectgaps=False,hovertemplate='%{x|%d %b}<br>%{y:.2f} km<extra></extra>')
+            a=past.dropna(subset=['Actual km']); b=future.dropna(subset=['Planned km'])
+            if not a.empty and not b.empty:
+                fig.add_scatter(x=[a.iloc[-1]['Period'],b.iloc[0]['Period']],y=[a.iloc[-1]['Actual km'],b.iloc[0]['Planned km']],mode='lines',line=dict(color='#123C58',dash='dot'),showlegend=False,hoverinfo='skip')
+            fig.update_layout(template='plotly_white',height=330,margin=dict(l=12,r=12,t=12,b=12),legend=dict(orientation='h',y=1.12),yaxis_title='Distance (km)',hovermode='x unified')
+            fig.update_xaxes(tickformat='%d %b' if period=='Weekly' else '%b %Y',showgrid=False); fig.update_yaxes(rangemode='tozero',gridcolor='#E8E8E5')
+            st.plotly_chart(fig,use_container_width=True)
+            st.caption('Garmin totals override manual mileage on imported days. Future values are saved plans; current period is partial.')
+    with right:
+        upcoming=races[(races['Date']>=today)&(~races['Status'].isin(['Cancelled','Completed']))].sort_values('Date')
+        if not upcoming.empty:
+            r=upcoming.iloc[0]; pace='—'
+            try: pace=format_pace(seconds(r['Target'])/60/float(r['Distance km']))
+            except (ValueError,TypeError,ZeroDivisionError): pass
+            st.markdown(f'<div style="background:#123C58;color:white;border-radius:16px;padding:24px"><div style="color:#FFAC72;font-size:12px;letter-spacing:2px;font-weight:700">NEXT RACE</div><div style="font-size:23px;font-weight:700;margin:14px 0 4px">{esc(r["Race"])}</div><div style="color:#D6E2EA">{r["Date"]:%d %B %Y} · {esc(r["Status"])}</div><div style="font-size:64px;font-weight:750;line-height:1.2;margin-top:22px">{(r["Date"]-today).days}</div><div style="color:#D6E2EA">DAYS TO GO</div><hr style="border:0;border-top:1px solid #547084;margin:20px 0"><div style="display:flex;justify-content:space-between;gap:12px"><div>Target time<br><b style="font-size:24px">{esc(r["Target"])}</b></div><div>Target pace<br><b style="font-size:20px">{esc(pace)}</b></div></div></div>',unsafe_allow_html=True)
+        else: st.info('No upcoming races entered.')
+        month=overview_plan[overview_plan['Date'].map(lambda d:d.year==today.year and d.month==today.month)]
+        tile('Monthly mileage',fmt(month['Actual km'].sum(min_count=1),' km'),f'{today:%B} · {fmt(month["Planned km"].sum(min_count=1)," km")} planned')
+    st.subheader('This week’s training')
+    days=st.columns(7)
+    for i,col in enumerate(days):
+        day=monday.date()+timedelta(days=i); rows=plan[plan['Date']==day]
+        logged=overview_plan[overview_plan['Date']==day]['Actual km'].sum(min_count=1)
+        target=rows['Planned km'].sum(min_count=1)
+        session=' / '.join(rows['Session'].tolist()) or 'Unplanned'
+        with col:
+            with st.container(border=True):
+                st.caption(day.strftime('%a %d'))
+                st.markdown('**'+esc(session)+'**')
+                st.write(fmt(target,' km'))
+                st.caption('Logged: '+fmt(logged,' km'))
+                if day==today: st.caption('Today')
+    left,right=st.columns([2,1])
+    with left:
+        with st.container(border=True):
+            st.subheader('Recent activities')
+            if not runs: st.info('No imported running activities.')
+            for r in runs[:5]:
+                km=r.get('distance_km'); sec=r.get('duration_seconds'); hr=r.get('average_hr')
+                a,b,c=st.columns([2,1,1]); a.markdown('**'+esc(r.get('activity_name') or 'Run')+'**'); a.caption(r['activity_date']+' · '+r['activity_type'].replace('_',' ')); b.markdown('**'+fmt(km,' km',2)+'**'); b.caption(format_pace(sec/60/km) if sec and km and km>0 else '—'); c.write(clock(sec) if sec else '—'); c.caption(fmt(hr,' bpm',0)); st.divider()
+    with right:
+        with st.container(border=True):
+            st.subheader('Recovery snapshot')
+            try:
+                health=get_database().table('garmin_health_daily').select('calendar_date,resting_hr,min_hr,max_hr,hrv_ms,sleep_seconds,body_battery_max').lt('calendar_date',today.isoformat()).order('calendar_date',desc=True).limit(1).execute().data or []
+                if health:
+                    h=health[0]; st.caption(h['calendar_date']+' · latest stored day'); r=h.get('resting_hr'); lo=h.get('min_hr'); hi=h.get('max_hr')
+                    if r is not None and (not 20<=r<=100 or (lo is not None and r<lo) or (hi is not None and r>hi) or (lo is not None and hi is not None and lo>hi)): r=None
+                    a,b=st.columns(2); a.metric('Resting HR',fmt(r,' bpm',0)); b.metric('HRV',fmt(h.get('hrv_ms'),' ms',0)); a.metric('Sleep',fmt(h['sleep_seconds']/3600,' h') if h.get('sleep_seconds') else '—'); b.metric('Body Battery max',fmt(h.get('body_battery_max'),digits=0)); st.caption('Limited watch wear may affect readings.')
+                else: st.caption('No wellness records available.')
+            except Exception: st.caption('Wellness data unavailable.')
+    with st.container(border=True):
+        st.subheader('Shoe rotation')
+        defaults=[dict(id='vomero',name='Nike Vomero Plus',baseline=94.6,target=800.,retired=False),dict(id='vaporfly',name='Nike Vaporfly 4',baseline=10.,target=300.,retired=False),dict(id='evosl',name='Adidas Adizero EVO SL',baseline=8.,target=600.,retired=False)]
+        shoes=[s for s in goals.get('shoes',defaults) if not s.get('retired')]; assignments=goals.get('shoe_assignments',{})
+        if not shoes: st.caption('No active shoes.')
+        for s in shoes:
+            km=float(s['baseline'])+sum(r.get('distance_km') or 0 for r in runs if r['activity_date']>'2026-12-09' and assignments.get(str(r['activity_id']))==s['id']); target=float(s['target'])
+            st.markdown('**'+esc(s['name'])+'**'); st.progress(min(1.,max(0.,km/target)),text=f'{km:.1f} / {target:g} km · {max(0,target-km):.1f} km remaining')
+        st.caption('Confirmed assignments only. See Shoe Tracker for full history and management. Overview uses the loaded season activity history.')
 elif page=='Training Planner':
     st.header('Training planner')
     chosen=st.date_input('Select any date in the week',datetime.now(ZoneInfo("Europe/Dublin")).date(),format='DD/MM/YYYY')
@@ -859,5 +930,128 @@ elif page=='Shoe Tracker':
             try: save_dashboard(plan,races,{**goals,'shoes':updated,'shoe_assignments':assignments})
             except Exception: st.error('Save not confirmed. Reload database and retry.')
             else: st.rerun()
+elif page=='Advanced Analytics':
+    st.header('Advanced Running Analytics')
+    st.caption('Detailed FIT analysis · season from 23 November 2026 · five-second stored summaries')
+    def numeric(frame, fields):
+        for field in fields:
+            frame[field]=pd.to_numeric(frame.get(field,pd.Series(index=frame.index,dtype=float)),errors='coerce')
+        return frame
+    def line_chart(frame,x,y,title,reverse=False,color='#123C58'):
+        if frame.empty or not frame[y].notna().any():
+            st.caption(f'{title}: no measurements available.'); return
+        fig=px.line(frame,x=x,y=y,markers=True,title=title,template='plotly_white',color_discrete_sequence=[color])
+        fig.update_traces(marker_size=3,connectgaps=False)
+        fig.update_layout(paper_bgcolor='#FFFFFF',plot_bgcolor='#FFFFFF')
+        if reverse: fig.update_yaxes(autorange='reversed')
+        st.plotly_chart(fig,use_container_width=True)
+    def fmt(v,unit='',digits=1):
+        return f'{v:.{digits}f}{unit}' if pd.notna(v) else '—'
+    try:
+        db=get_database()
+        index=[]
+        for offset in range(0,10000,500):
+            batch=db.table('garmin_activity_details').select('activity_id,activity_date,activity_type,session_summary,recording_count,lap_count').gte('activity_date',SEASON_START.isoformat()).order('activity_id',desc=True).range(offset,offset+499).execute().data or []
+            index.extend(batch)
+            if len(batch)<500: break
+    except Exception as e:
+        st.error(f'Detailed history unavailable: {type(e).__name__}'); index=[]
+    if not index:
+        st.info('No detailed activities available. Check the daily Garmin sync.')
+    else:
+        activities={r['activity_id']:r for r in globals().get('records',[])}
+        index=sorted(index,key=lambda r:(r['activity_date'],r['activity_id']),reverse=True)
+        st.metric('Detailed runs available',len(index))
+        environment=st.radio('Environment',['All','Outdoor','Treadmill'],horizontal=True,key='advanced_env')
+        pool=[r for r in index if environment=='All' or (environment=='Treadmill' and r['activity_type']=='treadmill_running') or (environment=='Outdoor' and r['activity_type'] in ['running','trail_running','track_running'])]
+        if not pool: st.info('No runs in this environment.')
+        else:
+            section=st.radio('Analysis',['Activity Explorer','Intervals & Laps','Aerobic Efficiency','Performance Progression'],horizontal=True)
+            if section=='Performance Progression':
+                rows=[]
+                for r in pool:
+                    s=r.get('session_summary') or {}; a=activities.get(r['activity_id'],{})
+                    day=date.fromisoformat(r['activity_date']); planned=plan.loc[plan['Date']==day,'Session']
+                    rows.append({'Date':day,'Environment':r['activity_type'],'Session':planned.iloc[0] if len(planned)==1 else 'Unclassified','Distance km':(s.get('total_distance') or 0)/1000,'Duration s':s.get('total_timer_time'),'HR (bpm)':s.get('avg_heart_rate'),'Power (W)':s.get('avg_power'),'Cadence (spm)':2*(s['avg_running_cadence']+(s.get('avg_fractional_cadence') or 0)) if s.get('avg_running_cadence') is not None else None,'Ground contact (ms)':s.get('avg_stance_time'),'Step length (mm)':s.get('avg_step_length'),'Vertical oscillation (mm)':s.get('avg_vertical_oscillation'),'Vertical ratio (%)':s.get('avg_vertical_ratio')})
+                h=pd.DataFrame(rows).sort_values('Date'); h['Pace (min/km)']=h['Duration s']/60/h['Distance km'].where(h['Distance km']>0)
+                scope=st.selectbox('Planned session filter',['All sessions','Threshold','Easy','Recovery','Long run','Intervals'])
+                if scope!='All sessions': h=h[h['Session']==scope]
+                st.caption('Session labels come from the planner on dates with one planned session; they are not verified workout classifications. Threshold pace is whole-run pace, including recoveries and warm-up.')
+                if h.empty: st.info('No matching sessions.')
+                else:
+                    metric=st.selectbox('Progression metric',['Pace (min/km)','HR (bpm)','Power (W)','Cadence (spm)','Ground contact (ms)','Step length (mm)','Vertical oscillation (mm)','Vertical ratio (%)'])
+                    fig=px.line(h,x='Date',y=metric,color='Environment',markers=True,template='plotly_white',hover_data=['Session','Distance km'])
+                    if metric.startswith('Pace'): fig.update_yaxes(autorange='reversed')
+                    st.plotly_chart(fig,use_container_width=True)
+                    st.dataframe(h.round(2),hide_index=True,use_container_width=True)
+                    st.caption('Compare similar speeds, terrain and workout types. FIT dynamics units are provisional until checked against Garmin Connect.')
+            else:
+                by_id={r['activity_id']:r for r in pool}
+                selected=st.selectbox('Select activity',list(by_id),format_func=lambda i:f"{by_id[i]['activity_date']} · {activities.get(i,{}).get('activity_name') or by_id[i]['activity_type']} · {(by_id[i].get('session_summary',{}).get('total_distance') or 0)/1000:.2f} km")
+                try:
+                    detail=db.table('garmin_activity_details').select('*').eq('activity_id',selected).execute().data[0]
+                except Exception as e:
+                    st.error(f'Could not load selected activity: {type(e).__name__}'); detail=None
+                if detail:
+                    s=detail.get('session_summary') or {}; km=(s.get('total_distance') or 0)/1000; sec=s.get('total_timer_time') or 0
+                    a,b,c,d=st.columns(4); a.metric('Distance',f'{km:.2f} km'); b.metric('Timer duration',clock(sec)); c.metric('Average pace',format_pace(sec/60/km) if km>0 and sec>0 else '—'); d.metric('Average HR',fmt(s.get('avg_heart_rate'),' bpm',0))
+                    fields=['seconds','distance_m','speed_mps','hr','cadence_spm','power_w','gct_ms','step_length_mm','vertical_oscillation_mm','vertical_ratio','altitude_m']
+                    t=numeric(pd.DataFrame(detail.get('time_series') or []),fields).sort_values('seconds')
+                    t['Elapsed minutes']=t['seconds']/60; t['Distance (km)']=t['distance_m']/1000
+                    t['Pace (min/km)']=1000/60/t['speed_mps'].where(t['speed_mps']>0)
+                    if section=='Activity Explorer':
+                        axis=st.radio('Horizontal axis',['Distance (km)','Elapsed minutes'],horizontal=True)
+                        metrics={'Pace (min/km)':'Pace (min/km)','hr':'Heart rate (bpm)','cadence_spm':'Cadence (spm)','power_w':'Running power (W)','gct_ms':'Ground contact time (ms)','step_length_mm':'Step length (mm)','vertical_oscillation_mm':'Vertical oscillation (mm)','vertical_ratio':'Vertical ratio (%)'}
+                        if detail['activity_type'] in ['running','trail_running','track_running']: metrics['altitude_m']='Elevation (m)'
+                        chosen=st.multiselect('Graphs',list(metrics),default=['Pace (min/km)','hr','cadence_spm','power_w'],format_func=lambda k:metrics[k])
+                        for k in chosen:
+                            line_chart(t.rename(columns={k:metrics[k]}),axis,metrics[k],metrics[k],k=='Pace (min/km)', '#E87524' if k=='hr' else '#123C58')
+                        st.caption('Five-second averages; pace is derived from mean speed. Missing values are not interpolated. Dynamics units remain provisional.')
+                        st.subheader('Kilometre splits')
+                        splits=numeric(pd.DataFrame(detail.get('kilometre_splits') or []),['distance_m','elapsed_seconds','pace_seconds_per_km','avg_hr','avg_power','cadence_spm'])
+                        if not splits.empty:
+                            splits['Distance km']=splits['distance_m']/1000; splits['Pace']=splits['pace_seconds_per_km'].map(lambda v:format_pace(v/60))
+                            splits['Elapsed time']=splits['elapsed_seconds'].map(lambda v:clock(v) if pd.notna(v) else '—')
+                            st.dataframe(splits[['split','Distance km','Elapsed time','Pace','avg_hr','avg_power','cadence_spm']].round(2),hide_index=True,use_container_width=True)
+                            line_chart(splits.assign(**{'Pace (min/km)':splits['pace_seconds_per_km']/60}),'split','Pace (min/km)','Kilometre pacing',True)
+                        else: st.info('No calculated splits available.')
+                        st.caption('Calculated splits use elapsed time, including pauses; final partial split is included. Garmin recorded laps are available separately.')
+                    elif section=='Intervals & Laps':
+                        laps=numeric(pd.DataFrame(detail.get('laps') or []),['distance_m','timer_seconds','avg_hr','max_hr','avg_power','cadence_spm','gct_ms'])
+                        if laps.empty: st.info('No recorded laps.')
+                        else:
+                            laps['Distance km']=laps['distance_m']/1000; laps['Pace (min/km)']=laps['timer_seconds']/60/laps['Distance km'].where(laps['Distance km']>0)
+                            laps['Pace']=laps['Pace (min/km)'].map(format_pace)
+                            st.dataframe(laps[['lap','intensity','lap_trigger','Distance km','timer_seconds','Pace','avg_hr','max_hr','avg_power','cadence_spm']].round(2),hide_index=True,use_container_width=True)
+                            for k,title in [('Pace (min/km)','Lap pace'),('avg_hr','Lap average heart rate'),('avg_power','Lap average power')]: line_chart(laps,'lap',k,title,k.startswith('Pace'))
+                            work=st.multiselect('Select work laps',laps['lap'].tolist(),key=f'work_{selected}')
+                            recovery=st.multiselect('Select recovery laps',[i for i in laps['lap'] if i not in work],key=f'recovery_{selected}')
+                            comparison=[]
+                            for label,ids in [('Work',work),('Recovery',recovery)]:
+                                g=laps[laps['lap'].isin(ids)]; distance=g['Distance km'].sum(); duration=g['timer_seconds'].sum()
+                                if len(g):
+                                    valid=g.dropna(subset=['avg_hr','timer_seconds']); weight=valid['timer_seconds'].sum()
+                                    comparison.append({'Group':label,'Laps':len(g),'Distance km':distance,'Pace':format_pace(duration/60/distance) if distance>0 else '—','Weighted HR':(valid['avg_hr']*valid['timer_seconds']).sum()/weight if weight>0 else None})
+                            if comparison: st.dataframe(pd.DataFrame(comparison).round(2),hide_index=True)
+                            st.caption('Select actual work and recovery laps manually. Auto-laps do not necessarily correspond to intervals.')
+                    else:
+                        st.subheader('Steady-state aerobic efficiency')
+                        st.caption('Exploratory estimate from five-second averages, not original one-second samples. Use only for continuous, steady efforts under comparable conditions.')
+                        if t.empty or t['Elapsed minutes'].max()<20: st.info('At least 20 minutes of recorded data required.')
+                        else:
+                            end=float(t['Elapsed minutes'].max()); start,stop=st.slider('Analysis window (elapsed minutes)',0.,end,(min(10.,end/4),max(min(10.,end/4),end-5)),key=f'drift_{selected}')
+                            confirmed=st.checkbox('Selected window is a continuous steady effort without intervals, major hills or pauses',key=f'steady_{selected}')
+                            g=t[t['Elapsed minutes'].between(start,stop)].copy(); valid=g[g['hr'].between(30,250)&(g['speed_mps']>0)]
+                            mid=(start+stop)/2; halves=[valid[valid['Elapsed minutes']<mid],valid[valid['Elapsed minutes']>=mid]]
+                            coverage=len(valid)/max(1,(stop-start)*60/5)
+                            gaps=g['seconds'].diff().dropna(); gap_ok=not gaps.empty and gaps.max()<=10
+                            timer_stops=[e for e in detail.get('timer_events',[]) if e.get('seconds') is not None and start*60<e['seconds']<stop*60 and str(e.get('event_type','')).startswith('stop')]
+                            if confirmed and stop-start>=20 and coverage>=.9 and gap_ok and not timer_stops and all(len(h)>=100 for h in halves):
+                                ef=[h['speed_mps'].mean()*60/h['hr'].mean() for h in halves]; drift=100*(1-ef[1]/ef[0]); cv=100*valid['speed_mps'].std()/valid['speed_mps'].mean()
+                                a,b,c=st.columns(3); a.metric('Aerobic decoupling',fmt(drift,' %')); b.metric('Speed variability (CV)',fmt(cv,' %')); c.metric('Valid sample coverage',fmt(min(coverage,1)*100,' %'))
+                                st.dataframe(pd.DataFrame([{'Half':i+1,'Efficiency (m/min/bpm)':ef[i],'HR (bpm)':h['hr'].mean(),'Pace':format_pace(1000/60/h['speed_mps'].mean())} for i,h in enumerate(halves)]).round(2),hide_index=True)
+                                st.caption('Positive decoupling indicates lower speed-to-HR efficiency in the second half. Heat, terrain, fatigue and sensor accuracy affect results.')
+                            else: st.info('Select and confirm a steady window of at least 20 minutes with sufficient coverage and no detected timer stops or major recording gaps.')
+                            line_chart(g,'Elapsed minutes','hr','Heart rate (bpm)',color='#E87524'); line_chart(g,'Elapsed minutes','Pace (min/km)','Pace (min/km)',True)
 else:
     st.header(page); st.info('Coming in a future update.')
