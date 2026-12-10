@@ -103,7 +103,7 @@ if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_vers
 st.markdown('''<style>div[data-testid="stMetric"] {background:#F3F2EE;padding:16px;border:1px solid #D5D5D5;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;} h1,h2,h3 {color:#123C58 !important;} [data-testid="stAppViewContainer"] {background:#FFFFFF;} [data-testid="stSidebar"] {background:#F3F2EE;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
 page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Race Predictions','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker','Advanced Analytics'])
-st.sidebar.caption('Version 3.4.1 · Colour-coded training week')
+st.sidebar.caption('Version 3.5 · Race predictions redesign')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -353,58 +353,48 @@ elif page=='Race Calendar':
 elif page=='Race Predictions':
     import math
     st.header('Race predictions & target tracking')
-    st.caption('Riegel race equivalence (exponent 1.06). Estimates assume comparable maximal efforts and adequate distance-specific endurance; they are not forecasts of future fitness.')
+    st.caption('Race equivalents from confirmed maximal efforts · Riegel exponent 1.06')
     today=datetime.now(ZoneInfo('Europe/Dublin')).date()
     def predict(e,d): return e['seconds']*(d/e['km'])**1.06
-    efforts=list(goals.get('race_efforts',[]))
-    st.subheader('Verified race or maximal effort results')
-    candidates=[r for r in globals().get('records',[]) if r.get('activity_type') in RUN_TYPES and (r.get('distance_km') or 0)>0 and (r.get('duration_seconds') or 0)>0]
-    candidates=sorted(candidates,key=lambda r:r['start_time'],reverse=True)
-    choice=st.selectbox('Optional Garmin activity to use as reference',[None]+list(range(len(candidates))),format_func=lambda i:'Manual entry' if i is None else f"{candidates[i]['activity_date']} · {candidates[i]['activity_name']} · {candidates[i]['distance_km']:.2f} km")
-    ref=candidates[choice] if choice is not None else None
-    with st.form('race_effort',clear_on_submit=True):
-        day=st.date_input('Effort date',date.fromisoformat(ref['activity_date']) if ref else today,max_value=today)
-        km=st.number_input('Official distance (km)',min_value=0.1,max_value=100.,value=round(ref['distance_km'],3) if ref and .1<=ref['distance_km']<=100 else 5.,format='%.3f')
-        time=st.text_input('Finish time (MM:SS or HH:MM:SS)',clock(ref['duration_seconds']) if ref else '')
-        label=st.text_input('Race / effort name',str(ref.get('activity_name') or '') if ref else '')
-        confirmed=st.checkbox('This was a maximal effort; distance and finish time are correct')
-        submit=st.form_submit_button('Save effort')
-    if submit:
-        try:
-            if not confirmed: raise ValueError('Confirm the effort first')
-            entry={'date':day.isoformat(),'km':float(km),'seconds':seconds(time),'name':label.strip() or 'Maximal effort'}
-            new=[e for e in efforts if (e['date'],e['km'],e['name'])!=(entry['date'],entry['km'],entry['name'])]+[entry]
-            save_dashboard(plan,races,{**goals,'race_efforts':new})
-        except Exception as exc: st.error(f'Could not save effort: {exc}')
-        else: st.rerun()
-    efforts=sorted(efforts,key=lambda e:e['date'])
-    if efforts:
-        st.dataframe(pd.DataFrame([{'Date':e['date'],'Effort':e['name'],'Distance km':e['km'],'Time':clock(e['seconds'])} for e in efforts]),hide_index=True)
-        remove=st.selectbox('Remove an incorrect effort',[-1]+list(range(len(efforts))),format_func=lambda i:'Select effort' if i==-1 else f"{efforts[i]['date']} · {efforts[i]['name']} · {clock(efforts[i]['seconds'])}")
-        if st.button('Delete selected effort',disabled=remove==-1):
-            try: save_dashboard(plan,races,{**goals,'race_efforts':[e for i,e in enumerate(efforts) if i!=remove]})
-            except Exception: st.error('Save not confirmed; reload database.')
-            else: st.rerun()
-        latest=efforts[-1]
-        st.caption(f"Reference: {latest['name']} on {latest['date']} · {latest['km']:.2f} km in {clock(latest['seconds'])}. Age: {(today-date.fromisoformat(latest['date'])).days} days.")
-        distances={'3 km':3,'5 km':5,'6 km':6,'10 km':10,'Half marathon':21.0975}
+    efforts=sorted(goals.get('race_efforts',[]),key=lambda e:e['date'])
+    distances={'3 km':3,'5 km':5,'6 km':6,'10 km':10,'Half marathon':21.0975,'Marathon':42.195}
+    latest=efforts[-1] if efforts else None
+    st.subheader('Current race equivalents')
+    for offset in range(0,len(distances),3):
         cols=st.columns(3)
-        for i,(name,d) in enumerate(distances.items()):
-            t=predict(latest,d); cols[i%3].metric(name,clock(t)); cols[i%3].caption(format_pace(t/60/d))
-        selected=st.selectbox('Prediction progression distance',list(distances),index=1)
+        for col,(name,d) in zip(cols,list(distances.items())[offset:offset+3]):
+            with col:
+                with st.container(border=True):
+                    t=predict(latest,d) if latest else None
+                    st.metric(name,clock(t) if t is not None else '—')
+                    st.caption(format_pace(t/60/d) if t is not None else 'No confirmed reference effort')
+    a,b=st.columns(2)
+    vdot=None
+    if latest:
+        v=latest['km']*1000/(latest['seconds']/60); t=latest['seconds']/60
+        vdot=(-4.60+0.182258*v+0.000104*v*v)/(0.8+0.1894393*math.exp(-0.012778*t)+0.2989558*math.exp(-0.1932605*t))
+    a.metric('Race-derived VDOT',f'{vdot:.1f}' if vdot is not None else '—')
+    vo=[r for r in globals().get('records',[]) if r.get('activity_type') in RUN_TYPES and r.get('vo2_max') is not None]
+    vo=sorted(vo,key=lambda r:r.get('start_time') or '',reverse=True)
+    b.metric('Garmin VO₂ max',f"{vo[0]['vo2_max']:.1f}" if vo else '—')
+    if vo: b.caption('Latest imported estimate · '+vo[0]['activity_date'])
+    if latest:
+        st.caption(f"Reference: {latest['name']} · {latest['date']} · {latest['km']:.2f} km in {clock(latest['seconds'])}. Age: {(today-date.fromisoformat(latest['date'])).days} days.")
+    else: st.info('Add a confirmed race or maximal effort using the form at the bottom of this page.')
+    st.caption('Equivalents assume comparable maximal efforts and distance-specific endurance. VDOT is race-derived; Garmin VO₂ max is a separate estimate. These are not Garmin race predictions.')
+    st.subheader('Prediction progression')
+    selected=st.selectbox('Prediction progression distance',list(distances),index=1)
+    if efforts:
         d=distances[selected]
         daily={}
         for e in efforts: daily[e['date']]=min(daily.get(e['date'],float('inf')),predict(e,d))
-        fig=go.Figure(go.Scatter(x=list(daily),y=list(daily.values()),mode='lines+markers',name='Race equivalent',customdata=[clock(v) for v in daily.values()],hovertemplate='%{x}: %{customdata}<extra></extra>',line=dict(color='#123C58')))
-        lo,hi=min(daily.values()),max(daily.values()); ticks=list(range(max(0,int(lo//30)*30-30),int(hi//30)*30+61,30))
-        if len(ticks)>12: ticks=ticks[::math.ceil(len(ticks)/12)]
-        fig.update_layout(template='plotly_white',title=f'{selected} race-equivalent progression',yaxis=dict(tickvals=ticks,ticktext=[clock(v) for v in ticks],autorange='reversed'),xaxis=dict(type='date'))
+        fig=go.Figure(go.Scatter(x=list(daily),y=list(daily.values()),mode='lines+markers',name='Race equivalent',customdata=[clock(v) for v in daily.values()],hovertemplate='%{x}: %{customdata}<extra></extra>',line=dict(color='#E87524',width=3),marker=dict(size=8)))
+        lo,hi=min(daily.values()),max(daily.values()); step=max(15,math.ceil((hi-lo)/6/15)*15)
+        ticks=list(range(max(0,int(lo//step)*step-step),int(hi//step)*step+2*step,step))
+        fig.update_layout(template='plotly_white',paper_bgcolor='#FFFFFF',plot_bgcolor='#FFFFFF',title=f'{selected} race-equivalent progression',yaxis=dict(tickvals=ticks,ticktext=[clock(v) for v in ticks],autorange='reversed',gridcolor='#E5E7EB'),xaxis=dict(type='date',gridcolor='#E5E7EB'))
         st.plotly_chart(fig,use_container_width=True)
         st.caption('Best equivalent per recorded day. Lower times are better. No values are invented between efforts.')
-        v=latest['km']*1000/(latest['seconds']/60); t=latest['seconds']/60
-        vdot=(-4.60+0.182258*v+0.000104*v*v)/(0.8+0.1894393*math.exp(-0.012778*t)+0.2989558*math.exp(-0.1932605*t))
-        st.metric('Race-derived VDOT estimate',f'{vdot:.1f}')
-    else: st.info('Add a recent race or maximal effort to unlock predictions. Ordinary training runs and Garmin VO₂ max are not treated as race results.')
+    else: st.info('Prediction history will appear here after you save a confirmed effort.')
     st.subheader('Upcoming race targets')
     upcoming=races[(races['Date']>=today)&(~races['Status'].isin(['Cancelled','Completed']))].sort_values('Date')
     for i,r in upcoming.iterrows():
@@ -421,6 +411,37 @@ elif page=='Race Predictions':
                 points=list(range(1,int(d)+1)); points += [d] if not points or d>points[-1]+1e-8 else []
                 st.dataframe(pd.DataFrame([{'Distance km':round(k,3),'Elapsed target':clock(target*k/d)} for k in points]),hide_index=True)
     st.caption(f"Saved threshold estimate: {goals['threshold']}/km. This is a manual setting, not a race-derived measurement.")
+    st.divider()
+    st.subheader('Manage race results')
+    with st.expander('Add verified race or maximal effort',expanded=False):
+        candidates=[r for r in globals().get('records',[]) if r.get('activity_type') in RUN_TYPES and (r.get('distance_km') or 0)>0 and (r.get('duration_seconds') or 0)>0]
+        candidates=sorted(candidates,key=lambda r:r['start_time'],reverse=True)
+        choice=st.selectbox('Optional Garmin activity to use as reference',[None]+list(range(len(candidates))),format_func=lambda i:'Manual entry' if i is None else f"{candidates[i]['activity_date']} · {candidates[i]['activity_name']} · {candidates[i]['distance_km']:.2f} km")
+        ref=candidates[choice] if choice is not None else None
+        with st.form('race_effort',clear_on_submit=True):
+            day=st.date_input('Effort date',date.fromisoformat(ref['activity_date']) if ref else today,max_value=today)
+            km=st.number_input('Official distance (km)',min_value=0.1,max_value=100.,value=round(ref['distance_km'],3) if ref and .1<=ref['distance_km']<=100 else 5.,format='%.3f')
+            time=st.text_input('Finish time (MM:SS or HH:MM:SS)',clock(ref['duration_seconds']) if ref else '')
+            label=st.text_input('Race / effort name',str(ref.get('activity_name') or '') if ref else '')
+            confirmed=st.checkbox('This was a maximal effort; distance and finish time are correct')
+            submit=st.form_submit_button('Save effort')
+        if submit:
+            try:
+                if not confirmed: raise ValueError('Confirm the effort first')
+                entry={'date':day.isoformat(),'km':float(km),'seconds':seconds(time),'name':label.strip() or 'Maximal effort'}
+                new=[e for e in efforts if (e['date'],e['km'],e['name'])!=(entry['date'],entry['km'],entry['name'])]+[entry]
+                save_dashboard(plan,races,{**goals,'race_efforts':new})
+            except Exception as exc: st.error(f'Could not save effort: {exc}')
+            else: st.rerun()
+    with st.expander('View or remove saved efforts',expanded=False):
+        if not efforts: st.info('No saved efforts yet.')
+        else:
+            st.dataframe(pd.DataFrame([{'Date':e['date'],'Effort':e['name'],'Distance km':e['km'],'Time':clock(e['seconds'])} for e in efforts]),hide_index=True)
+            remove=st.selectbox('Remove an incorrect effort',[-1]+list(range(len(efforts))),format_func=lambda i:'Select effort' if i==-1 else f"{efforts[i]['date']} · {efforts[i]['name']} · {clock(efforts[i]['seconds'])}")
+            if st.button('Delete selected effort',disabled=remove==-1):
+                try: save_dashboard(plan,races,{**goals,'race_efforts':[e for i,e in enumerate(efforts) if i!=remove]})
+                except Exception: st.error('Save not confirmed; reload database.')
+                else: st.rerun()
 elif page=='Settings & Backup':
     st.header('Settings & Backup')
     with st.form('goals'):
