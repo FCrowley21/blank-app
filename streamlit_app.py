@@ -293,27 +293,31 @@ else:
     st.header(page); st.info('Coming in a future update.')
 
 if st.sidebar.button("Test Garmin Connection"):
+    st.sidebar.info("Connection test started")
+
     try:
         from garmin_personal_api import (
             GarminPersonalApiClient,
             PersonalApiAuthenticator,
         )
 
-        with st.spinner("Connecting to Garmin..."):
-            api_key = st.secrets["garmin"]["api_key"]
+        st.sidebar.success("Garmin package loaded")
 
-            with PersonalApiAuthenticator() as auth:
-                token = auth.obtain_token(api_key)
+        api_key = st.secrets["garmin"]["api_key"]
+        st.sidebar.success("API key found")
 
-            with GarminPersonalApiClient(token.access_token) as client:
-                activities = client.search_activities(
-                    start=0, limit=5
-                )
+        with PersonalApiAuthenticator() as auth:
+            token = auth.obtain_token(api_key)
 
-        st.success("Garmin connected successfully!")
-        st.subheader("Latest Garmin Activities")
+        st.sidebar.success("Authentication successful")
+
+        with GarminPersonalApiClient(token.access_token) as client:
+            activities = client.search_activities(
+                start=0, limit=5
+            )
+
+        st.sidebar.success("Activities retrieved")
         st.json(activities)
 
     except Exception as e:
-        st.error(f"Garmin connection failed: {type(e).__name__}")
-
+        st.sidebar.error(f"Error: {type(e).__name__}")
