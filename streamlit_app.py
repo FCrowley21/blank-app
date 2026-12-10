@@ -102,7 +102,7 @@ if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_vers
 st.markdown('''<style>div[data-testid="stMetric"] {background:#243247;padding:16px;border:1px solid #43536B;border-radius:12px;} div[data-testid="stMetricValue"] {font-weight:650;} .block-container {padding-top:2rem;} [data-testid="stAppViewContainer"] {background:#0B1120;} [data-testid="stSidebar"] {background:#172033;}</style>''',unsafe_allow_html=True)
 st.sidebar.title('🏃 Performance Lab')
 page=st.sidebar.radio('Navigation',['Overview','Training Planner','Race Calendar','Settings & Backup','Performance','Garmin Connect','Personal Bests','Calculators','Recovery','Shoe Tracker'])
-st.sidebar.caption('Version 2.7 · Automatic planner')
+st.sidebar.caption('Version 2.7.1 · Automatic planner')
 st.sidebar.success('Database loaded')
 if st.session_state.db_stamp: st.sidebar.caption('Last saved: '+str(st.session_state.db_stamp))
 else: st.sidebar.info('Starter plan — not yet saved')
@@ -190,7 +190,7 @@ if page=='Overview':
     planned=current['Planned km'].iloc[0] if not current.empty else 0
     actual=current['Actual km'].iloc[0] if not current.empty else None
     a,b,c,d=st.columns(4)
-    a.metric('This week · planned',f'{planned:g} km' if pd.notna(planned) else '—'); b.metric('This week · logged',f'{actual:g} km' if pd.notna(actual) else '—')
+    a.metric('This week · planned',f'{planned:g} km' if pd.notna(planned) else '—'); b.metric('This week · logged',f'{actual:.2f} km' if pd.notna(actual) else '—')
     c.metric('Threshold estimate',goals['threshold']+'/km'); d.metric('Historical 5K PB',goals['pb'])
     st.subheader('Weekly mileage')
     chart=w.rename(columns={'Week':'Period'}).sort_values('Period')
@@ -199,6 +199,11 @@ if page=='Overview':
     fig=go.Figure()
     for frame,col,name,color in [(past,'Actual km','Actual mileage','#22C55E'),(future,'Planned km','Predicted mileage','#60A5FA')]:
         fig.add_trace(go.Scatter(x=frame['Period'],y=frame[col],mode='lines+markers',name=name,line=dict(color=color,width=3),marker=dict(size=8),connectgaps=False,hovertemplate='%{x|%d %b %Y}<br>%{y:.2f} km<extra></extra>'))
+    actual_points=past.dropna(subset=['Actual km'])
+    predicted_points=future.dropna(subset=['Planned km'])
+    if not actual_points.empty and not predicted_points.empty:
+        last=actual_points.iloc[-1]; first=predicted_points.iloc[0]
+        fig.add_trace(go.Scatter(x=[last['Period'],first['Period']],y=[last['Actual km'],first['Planned km']],mode='lines',line=dict(color='#60A5FA',width=3),showlegend=False,hoverinfo='skip'))
     fig.update_layout(template='plotly_dark',paper_bgcolor='#172033',plot_bgcolor='#172033',legend_title_text='',yaxis_title='Distance (km)',xaxis_title='Week beginning',legend=dict(orientation='h'),hovermode='x unified')
     fig.update_xaxes(tickformat='%d %b',gridcolor='#34445A')
     fig.update_yaxes(rangemode='tozero',gridcolor='#34445A')
