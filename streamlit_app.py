@@ -8,12 +8,6 @@ from datetime import date, timedelta, datetime, timezone
 from supabase import create_client
 
 st.set_page_config(page_title='Running Performance Lab', page_icon='🏃', layout='wide')
-def compact_chart(fig, destination=st, **kwargs):
-    if fig.layout.height is None:
-        fig.update_layout(height=280)
-    fig.update_layout(margin=dict(l=12,r=12,t=42 if fig.layout.title.text else 22,b=12))
-    destination.plotly_chart(fig, **kwargs)
-
 SEASON_START=date(2026,11,23)
 RUN_TYPES=['running','treadmill_running','trail_running','track_running','indoor_running','virtual_running']
 TYPES=['Easy','Recovery','Threshold','Intervals','Long run','Hill sprints','Strides','Race','Strength','Cycling','Swimming','Rest']
@@ -94,3 +88,9 @@ def save_dashboard(plan,races,goals):
         result=db.insert({'id':'main','data':data,'updated_at':stamp}).execute()
     else:
         result=db.update({'data':data,'updated_at':stamp}).eq('id','main').eq('updated_at',old).execute()
+    if not result.data: raise RuntimeError('Record changed in another session or save not confirmed')
+    st.session_state.update(plan=plan,races=races,goals=goals,db_stamp=result.data[0]['updated_at'],rev=st.session_state.rev+1,flash='Saved to Supabase')
+
+if not st.session_state.get('cloud_loaded') or st.session_state.get('schema_version')!=32:
+    try:
+        load_dashboard()
